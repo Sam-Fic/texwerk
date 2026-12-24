@@ -2,7 +2,7 @@ import * as Y from 'yjs';
 import { Awareness } from 'y-protocols/awareness';
 import { colorFor } from '@shared/files.ts';
 import { Provider } from '@shared/provider.ts';
-import { formatMegabytes, GITHUB_MAX_FILE_BYTES, LARGE_FILE_BYTES, pdfSizeLevel, PDF_SIZE_BAD, PDF_SIZE_WARN, type BinInfo, type CompileSummary, type Identity, type ProjectSettings, type ServerEvent } from '@shared/protocol.ts';
+import { formatMegabytes, GITHUB_MAX_FILE_BYTES, LARGE_FILE_BYTES, pdfSizeLevel, PDF_SIZE_BAD, PDF_SIZE_WARN, type BinInfo, type CompileSummary, type HostControlInfo, type Identity, type ProjectSettings, type ServerEvent } from '@shared/protocol.ts';
 import { CodeEditor } from './codeEditor.ts';
 import { FileTree } from './tree.ts';
 import { HistoryView } from './historyView.ts';
@@ -43,6 +43,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   let me: Identity = { login: '', name: storedName() || 'Anonymous', color: colorFor(storedName()) };
   let settings: ProjectSettings = { mainFile: '', engine: 'pdflatex', autoCompile: true };
   let compile: CompileSummary | null = null;
+  let hostControl: HostControlInfo | null = null;
   let current: CodeEditor | null = null;
   let currentPath: string | null = null;
   let historyView: HistoryView | null = null;
@@ -414,6 +415,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     if (event.t === 'hello') {
       me = event.you;
       settings = event.settings;
+      hostControl = event.hostControl ?? null;
       if (event.readOnly !== readOnly) {
         readOnly = event.readOnly;
         applyReadOnly();
@@ -432,6 +434,12 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     } else if (event.t === 'settings') {
       settings = event.settings;
       tree.render();
+    } else if (event.t === 'host_control') {
+      hostControl = event.control;
+      if (compile) setCompile(compile);
+    } else if (event.t === 'compile_request') {
+      // Browser-initiated requests are handled by the host's NeoSetzer; if this
+      // browser clicked, runCompile() already showed a confirmation toast.
     } else if (event.t === 'history' || event.t === 'git') {
       if (historyView) scheduleHistoryRefresh();
     } else if (event.t === 'renamed') {
@@ -691,8 +699,16 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
       if (!running) compileLabelTimer = window.setTimeout(() => setCompile(summary), 700 - shownFor);
       if (!running) return;
     } else {
-      compileBtn.textContent = '▶ Recompile';
+      compileBtn.textContent = externalCompileUi() ? (hostControl?.webCompile === 'deny' ? 'Host Controlled' : '▶ Request Compile') : '▶ Recompile';
       compileBtn.classList.remove('busy');
+    }
+    compileBtn.disabled = externalCompileUi() && hostControl?.webCompile === 'deny';
+    if (externalCompileUi()) {
+      compileBtn.title = hostControl?.webCompile === 'deny'
+        ? 'Compilation is controlled exclusively by NeoSetzer on the host'
+        : 'Request a compile from NeoSetzer on the host (compiler and engine are managed by NeoSetzer)';
+    } else {
+      compileBtn.title = 'Compile (Ctrl+S / Ctrl+Enter)';
     }
     const errors = summary.issues.filter((i) => i.level === 'error').length;
     if (running) statusCompile.replaceChildren(h('span', { class: 'dot warn' }), `compiling${summary.by ? ` (${summary.by})` : ''}…`);
@@ -710,14 +726,29 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     }
   }
 
+  function externalCompileUi(): boolean {
+    return Boolean(hostControl?.externalCompile);
+  }
+
   async function runCompile(clean = false): Promise<void> {
+    if (externalCompileUi() && (clean || hostControl?.webCompile === 'deny')) return;
     compileClickedAt = Date.now();
     viewer.noteCompileClicked(me.name);
-    compileBtn.textContent = '… Compiling';
+    compileBtn.textContent = externalCompileUi() ? '… Requesting' : '… Compiling';
     compileBtn.classList.add('busy');
     try {
-      await api('POST', `/api/compile?project=${encodeURIComponent(project)}${clean ? '&clean=1' : ''}`);
-    } catch (err) { toast((err as Error).message, 'bad'); }
+      const r = await api<{ accepted?: boolean; policy?: string }>('POST', `/api/compile?project=${encodeURIComponent(project)}${clean ? '&clean=1' : ''}`);
+      if (externalCompileUi()) {
+        // Real compile progress arrives over WS from the host when PhiTeX starts.
+        if (compile) setCompile(compile);
+        toast(r?.accepted === false
+          ? 'Compilation is controlled by NeoSetzer on the host.'
+          : 'Compile request sent to NeoSetzer on the host.', '', 2600);
+      }
+    } catch (err) {
+      if (externalCompileUi() && compile) setCompile(compile);
+      toast((err as Error).message, 'bad');
+    }
   }
 
   async function saveSettings(patch: Partial<ProjectSettings>): Promise<void> {
@@ -753,6 +784,22 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     engine.addEventListener('change', () => void saveSettings({ engine: engine.value as ProjectSettings['engine'] }));
     const auto = h('input', { type: 'checkbox', checked: settings.autoCompile });
     auto.addEventListener('change', () => void saveSettings({ autoCompile: (auto as HTMLInputElement).checked }));
+    if (externalCompileUi()) {
+      const policyText = hostControl?.webCompile === 'deny'
+        ? 'Only host NeoSetzer triggers compiles'
+        : hostControl?.webCompile === 'ask'
+          ? 'Compile requests need host confirmation'
+          : 'Web compile requests are sent to host NeoSetzer';
+      menu(compileMore, [
+        h('div', { class: 'menu-head' }, 'Compile — Managed by NeoSetzer'),
+        h('div', { class: 'menu-field' }, h('span', { class: 'muted' }, 'compiler'), h('span', {}, hostControl?.compilerLabel || 'NeoSetzer (PhiTeX)')),
+        h('div', { class: 'menu-field' }, h('span', { class: 'muted' }, 'policy'), h('span', { class: 'muted' }, policyText)),
+        h('div', { class: 'menu-field' }, h('span', { class: 'muted' }, 'main'), mainSelect),
+        h('div', { class: 'menu-sep' }),
+        h('button', { onclick: () => viewer.showTab('log') }, 'Show compile log'),
+      ]);
+      return;
+    }
     menu(compileMore, [
       h('div', { class: 'menu-head' }, 'Compile'),
       h('label', { class: 'item' }, auto, 'Auto-compile after edits'),

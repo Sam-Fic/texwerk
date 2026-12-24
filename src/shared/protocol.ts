@@ -90,8 +90,10 @@ export type ServerEvent =
    * a client holding state from the old epoch must discard it rather than
    * merge it (which would duplicate every document).
    */
-  | { t: 'hello'; epoch: string; you: Identity; project: string; readOnly: boolean; compile: CompileSummary; settings: ProjectSettings }
+  | { t: 'hello'; epoch: string; you: Identity; project: string; readOnly: boolean; compile: CompileSummary; settings: ProjectSettings; hostControl?: HostControlInfo }
   | { t: 'compile'; compile: CompileSummary }
+  | { t: 'host_control'; control: HostControlInfo }
+  | { t: 'compile_request'; id: string; by: string; clean: boolean }
   | { t: 'history' }
   | { t: 'git' }
   | { t: 'settings'; settings: ProjectSettings }
@@ -103,6 +105,23 @@ export type ServerEvent =
    */
   | { t: 'moved'; to: string }
   | { t: 'notice'; message: string };
+
+/**
+ * Policy for browser compile clicks when an external host (NeoSetzer) owns
+ * compilation:
+ *   auto — request a compile from the host, which accepts automatically;
+ *   ask  — request a compile, the host user decides whether to run it;
+ *   deny — compile only when triggered inside the host application.
+ */
+export type WebCompilePolicy = 'auto' | 'ask' | 'deny';
+
+export interface HostControlInfo {
+  /** When true, this server never runs latexmk itself; NeoSetzer compiles. */
+  externalCompile: boolean;
+  /** Human-readable compiler label, e.g. "NeoSetzer (PhiTeX)". */
+  compilerLabel: string;
+  webCompile: WebCompilePolicy;
+}
 
 export interface ProjectSettings {
   mainFile: string;

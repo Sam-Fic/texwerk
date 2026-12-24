@@ -12,7 +12,7 @@ import * as decoding from 'lib0/decoding';
 import { cleanPath, colorFor, isTextFile, RESERVED_DIRS } from '../shared/files.ts';
 import {
   MSG_AWARENESS, MSG_SYNC,
-  type AuthorInfo, type BinInfo, type CompileSummary, type Identity, type ProjectSettings, type ServerEvent,
+  type AuthorInfo, type BinInfo, type CompileSummary, type HostControlInfo, type Identity, type ProjectSettings, type ServerEvent, type WebCompilePolicy,
 } from '../shared/protocol.ts';
 import { setYText } from '../shared/textDiff.ts';
 import { allThreads, type CommentMessage, type CommentThread, type ThreadMap } from '../shared/comments.ts';
@@ -114,6 +114,10 @@ export class Project {
   lastPdf: string | null = null;
   lastOutput = '';
   lastLog = '';
+  /** NeoSetzer host-managed compile mode (see hostCompile.ts): never spawn latexmk. */
+  externalCompile = false;
+  compilerLabel = 'NeoSetzer';
+  webCompile: WebCompilePolicy = 'auto';
   onUnload: (() => void) | null = null;
 
   private readonly pathOfText = new Map<Y.Text, string>();
@@ -128,9 +132,12 @@ export class Project {
   private compileQueued: string | null = null;
   private compiling: Promise<void> | null = null;
 
-  constructor(name: string, dir: string) {
+  constructor(name: string, dir: string, opts?: { externalCompile?: boolean; compilerLabel?: string }) {
     this.name = name;
     this.dir = dir;
+    this.externalCompile = Boolean(opts?.externalCompile);
+    if (opts?.compilerLabel) this.compilerLabel = opts.compilerLabel;
+    if (this.externalCompile) this.settings = { ...this.settings, autoCompile: false };
     this.texts = this.doc.getMap('text');
     this.bins = this.doc.getMap('bin');
     this.comments = this.doc.getMap('comments');
@@ -277,6 +284,7 @@ export class Project {
     try {
       const raw = JSON.parse(await readFile(join(this.dir, '.texwerk', 'settings.json'), 'utf8'));
       this.settings = { ...this.settings, ...raw };
+      if (this.externalCompile) this.settings.autoCompile = false;
     } catch {
       this.settings.mainFile = '';
     }
@@ -326,6 +334,7 @@ export class Project {
     if (this.unloadTimer) { clearTimeout(this.unloadTimer); this.unloadTimer = null; }
     this.sendEvent(conn, {
       t: 'hello', epoch: this.epoch, you: conn.identity, project: this.name, readOnly: conn.readOnly, compile: this.compile, settings: this.settings,
+      ...(this.externalCompile ? { hostControl: this.hostControlInfo() } : {}),
     });
     const enc = encoding.createEncoder();
     encoding.writeVarUint(enc, MSG_SYNC);
@@ -425,7 +434,7 @@ export class Project {
       this.schedulePersist(path);
       if (author && author !== 'disk-sync') this.history.touch(path, author);
     }
-    if (textChanged && this.settings.autoCompile && author !== null) this.scheduleAutoCompile();
+    if (textChanged && !this.externalCompile && this.settings.autoCompile && author !== null) this.scheduleAutoCompile();
     // Offsets in comments.json follow the text they are attached to.
     if (textChanged && this.comments.size) this.scheduleCommentSave(2000);
   }
@@ -792,7 +801,37 @@ export class Project {
 
   // ---------------------------------------------------------------- compile
 
+  hostControlInfo(): HostControlInfo {
+    return {
+      externalCompile: this.externalCompile,
+      compilerLabel: this.compilerLabel,
+      webCompile: this.webCompile,
+    };
+  }
+
+  /** Updates host policy and tells every browser so its compile UI updates live. */
+  setHostControl(patch: { compilerLabel?: string; webCompile?: WebCompilePolicy }): void {
+    if (patch.compilerLabel) this.compilerLabel = patch.compilerLabel;
+    if (patch.webCompile) this.webCompile = patch.webCompile;
+    if (this.externalCompile && this.settings.autoCompile) {
+      this.settings = { ...this.settings, autoCompile: false };
+      void this.saveSettings();
+    }
+    this.broadcastEvent({ t: 'host_control', control: this.hostControlInfo() });
+  }
+
+  /** Emits a compile request from a browser to the host instead of running latexmk. */
+  requestWebCompile(by: string, clean = false): { compile: CompileSummary; external: true; accepted: boolean; policy: WebCompilePolicy } {
+    if (this.webCompile === 'deny') {
+      return { compile: this.compile, external: true, accepted: false, policy: 'deny' };
+    }
+    const id = randomUUID();
+    this.broadcastEvent({ t: 'compile_request', id, by, clean });
+    return { compile: this.compile, external: true, accepted: true, policy: this.webCompile };
+  }
+
   private scheduleAutoCompile(): void {
+    if (this.externalCompile) return;
     if (this.autoCompileTimer) clearTimeout(this.autoCompileTimer);
     this.autoCompileTimer = setTimeout(() => {
       this.autoCompileTimer = null;
@@ -804,6 +843,7 @@ export class Project {
 
   /** Compile now, or right after the running compile if one is in flight. */
   requestCompile(by: string, clean = false): Promise<void> {
+    if (this.externalCompile) return Promise.resolve();
     if (clean) this.cleanNext = true;
     if (this.compiling) {
       this.compileQueued = by;

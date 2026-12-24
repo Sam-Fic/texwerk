@@ -1,5 +1,43 @@
 # TeXWerk
 
+> **NeoSetzer fork (`Sam-Fic/texwerk`)**
+>
+> This fork tracks [vsitzmann/texwerk](https://github.com/vsitzmann/texwerk)
+> (MIT, copyright Vincent Sitzmann) and adds an optional **host-controlled
+> compilation** mode used by
+> [NeoSetzer](https://github.com/Sam-Fic/NeoSetzer) collaboration sessions.
+> It is installed and launched by the user (or their agent), never auto-installed
+> by NeoSetzer.
+>
+> - **Opt-in only.** Without `--external-compile`, behavior is identical to
+>   upstream. With `--external-compile` the server never invokes `latexmk`:
+>   `autoCompile` is forced off, `/api/settings` cannot change `engine` or
+>   `autoCompile`, and browser Compile (`▶ Request Compile`, Ctrl+S / Ctrl+Enter)
+>   posts a compile request instead of building locally.
+> - **Web compile policy (`webCompile`)**: `auto` (default — request is forwarded
+>   to the host), `ask` (host user approves), `deny` (host-only builds).
+>   Switchable at runtime by the host via the policy API.
+> - **CLI / launch flags**: `--external-compile --compiler-label "<label>"` plus
+>   `--control-token <token>` (or env `TEXWERK_CONTROL_TOKEN`; required with
+>   `--external-compile`, never passed on the command line by NeoSetzer so it
+>   stays out of host process listings).
+> - **Host HTTP API** (requires `Authorization: Bearer <token>`, verified with a
+>   timing-safe comparison):
+>   - `GET/POST /api/host/policy`: read/update `{ compilerLabel, webCompile }`;
+>     broadcasts `{ t: 'host_control' }` to connected browsers.
+>   - `POST /api/host/compile` with `phase: 'flush'` flushes and synchronously
+>     persists all Y.Text documents to the project directory; `phase: 'running'`
+>     marks the shared compile running; `phase: 'done'` accepts `pdfBase64`
+>     (validated `%PDF-` header, atomically written to
+>     `.texwerk/build/<stem>.pdf`, optional `synctexBase64` or `pdfPath`) plus
+>     `log`, `issues` and `ok`, reuses the native PDF hash/delta state and
+>     broadcasts the standard `compile` event so browsers use the normal PDF
+>     viewer, log panel and SyncTeX.
+> - **Syncing with upstream**: add `upstream` pointing to
+>   `https://github.com/vsitzmann/texwerk`, merge/rebase upstream `main`, and run
+>   `npm run typecheck`, `npm run build` and `node --test test/external-compile.test.ts`
+>   (plus `npm test`). Fork-specific server code lives in `src/server/hostCompile.ts`.
+
 **TeXWerk is a collaborative LaTeX editor that you host yourself, by Vincent Sitzmann.**
 
 *TeX* as in LaTeX, and *Werk* as in the German word that means "a work (of art,

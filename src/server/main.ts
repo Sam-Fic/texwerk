@@ -33,7 +33,13 @@ let tlsHost: string | null = null;
 let tlsPort = 0;
 let tlsCert: string | null = null;
 let tlsKey: string | null = null;
+let externalCompile = false;
+let controlToken: string | null = process.env.TEXWERK_CONTROL_TOKEN ?? null;
+let compilerLabel = 'NeoSetzer';
 for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--external-compile') { externalCompile = true; continue; }
+  if (args[i] === '--control-token') { controlToken = args[++i]; continue; }
+  if (args[i] === '--compiler-label') { compilerLabel = args[++i]; continue; }
   if (args[i] === '--port') port = Number(args[++i]);
   else if (args[i] === '--host') host = args[++i];
   else if (args[i] === '--access') access = args[++i];
@@ -47,6 +53,10 @@ for (let i = 0; i < args.length; i++) {
 const tlsFlags = [tlsHost, tlsPort || null, tlsCert, tlsKey];
 if (tlsFlags.some(Boolean) && !tlsFlags.every(Boolean)) {
   process.stderr.write('--tls-host, --tls-port, --tls-cert and --tls-key go together.\n');
+  process.exit(2);
+}
+if (externalCompile && !controlToken) {
+  process.stderr.write('--external-compile requires --control-token (or TEXWERK_CONTROL_TOKEN).\n');
   process.exit(2);
 }
 if (!rootDir || Number.isNaN(port)) {
@@ -69,6 +79,9 @@ const server = await startServer({
   access: access ? { admin: access } : null,
   allowHosts,
   tls: tlsHost && tlsCert && tlsKey ? { host: tlsHost, port: tlsPort, certFile: tlsCert, keyFile: tlsKey } : undefined,
+  externalCompile,
+  controlToken: externalCompile ? controlToken : null,
+  compilerLabel,
 });
 process.stdout.write(`${JSON.stringify({ status: 'serving', rootDir: resolve(rootDir), access, urls: server.urls })}\n`);
 

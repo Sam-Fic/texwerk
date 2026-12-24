@@ -2,6 +2,7 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
+import { timingSafeEqual } from 'node:crypto';
 import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { hostname, networkInterfaces } from 'node:os';
@@ -10,6 +11,7 @@ import { WebSocketServer } from 'ws';
 import { cleanPath, cleanProjectId, cleanProjectName } from '../shared/files.ts';
 import { BRIDGE_HEADER, type Identity, type ProjectSettings } from '../shared/protocol.ts';
 import { setupCompileSandbox, synctex } from './compile.ts';
+import { cleanHostControlPatch, publishHostCompile } from './hostCompile.ts';
 import * as gitOps from './git.ts';
 import { resolveIdentity, type AccessConfig } from './identity.ts';
 import {
@@ -54,6 +56,12 @@ export interface ServerOptions {
    * names for its peer. The loopback listener above stays as it is.
    */
   tls?: TlsOptions;
+  /** NeoSetzer fork: compile externally on the host instead of latexmk. */
+  externalCompile?: boolean;
+  /** Bearer token guarding /api/host/* endpoints (required for host control). */
+  controlToken?: string | null;
+  /** Label reported to browser clients for the host's compiler. */
+  compilerLabel?: string;
 }
 
 export interface TlsOptions {
@@ -224,8 +232,9 @@ export async function startServer(options: ServerOptions) {
       if (relocating.has(clean)) throw new HttpError(409, 'this project is being renamed');
       if (!isProjectDir(dir)) throw new HttpError(404, `no project "${clean}"`);
       pending = (async () => {
-        const p = new Project(clean, dir);
+        const p = new Project(clean, dir, { externalCompile: Boolean(options.externalCompile), compilerLabel: options.compilerLabel });
         await p.open();
+        if (p.externalCompile) await p.saveSettings();
         p.onUnload = () => { if (projects.get(clean) === pending) projects.delete(clean); };
         return p;
       })();
@@ -413,6 +422,50 @@ export async function startServer(options: ServerOptions) {
     const method = request.method ?? 'GET';
     const refused = refusal(request, options.allowHosts ?? []);
     if (refused) throw new HttpError(403, refused);
+
+    // NeoSetzer host-control endpoints: guarded solely by the unguessable
+    // startup token NeoSetzer generated (never known to browser clients).
+    if (path.startsWith('/api/host/')) {
+      const expected = options.controlToken ?? '';
+      const header = request.headers.authorization ?? '';
+      const given = header.startsWith('Bearer ') ? header.slice(7) : '';
+      const a = Buffer.from(given, 'utf8');
+      const b = Buffer.from(expected, 'utf8');
+      if (!expected || a.length !== b.length || !timingSafeEqual(a, b)) {
+        throw new HttpError(403, 'invalid or missing host control token');
+      }
+      const hostProjectParam = url.searchParams.get('project');
+      if (method === 'GET' && path === '/api/host/policy') {
+        const hp = await getProject(hostProjectParam);
+        return json(response, 200, { hostControl: hp.hostControlInfo(), compile: hp.compile });
+      }
+      if (method === 'POST' && path === '/api/host/policy') {
+        const hp = await getProject(hostProjectParam);
+        const body = await readJson<Record<string, unknown>>(request);
+        hp.setHostControl(cleanHostControlPatch(body, hp));
+        return json(response, 200, { ok: true, hostControl: hp.hostControlInfo() });
+      }
+      if (method === 'POST' && path === '/api/host/compile') {
+        const hp = await getProject(hostProjectParam);
+        const body = await readJson<Parameters<typeof publishHostCompile>[1]>(request);
+        if (body.phase === 'flush') {
+          await hp.persistAll();
+          return json(response, 200, { ok: true });
+        }
+        if (body.phase !== 'running' && body.phase !== 'done') {
+          throw new HttpError(400, 'phase must be "running", "done" or "flush"');
+        }
+        if (!hp.externalCompile) throw new HttpError(409, 'externalCompile is disabled');
+        try {
+          const out = await publishHostCompile(hp, body);
+          return json(response, 200, out);
+        } catch (err) {
+          throw new HttpError(400, (err as Error).message);
+        }
+      }
+      throw new HttpError(404, 'not found');
+    }
+
     const identity = identityOf(request, url, await tailnetUserOf(request));
     if (users) void users.note(identity);
     const bridge = request.headers[BRIDGE_HEADER] === '1';
@@ -829,6 +882,9 @@ export async function startServer(options: ServerOptions) {
     }
 
     if (path === '/api/compile' && method === 'POST') {
+      if (project.externalCompile) {
+        return json(response, 200, project.requestWebCompile(who, url.searchParams.get('clean') === '1'));
+      }
       const done = project.requestCompile(who, url.searchParams.get('clean') === '1');
       if (url.searchParams.get('wait') === '1') {
         await done;
@@ -851,8 +907,9 @@ export async function startServer(options: ServerOptions) {
         if (main.startsWith('-')) throw new HttpError(400, 'the main file\'s name must not start with "-"');
         project.settings.mainFile = main;
       }
-      if (body.engine && ['pdflatex', 'xelatex', 'lualatex'].includes(body.engine)) project.settings.engine = body.engine;
-      if (typeof body.autoCompile === 'boolean') project.settings.autoCompile = body.autoCompile;
+      if (body.engine && !project.externalCompile && ['pdflatex', 'xelatex', 'lualatex'].includes(body.engine)) project.settings.engine = body.engine;
+      if (typeof body.autoCompile === 'boolean' && !project.externalCompile) project.settings.autoCompile = body.autoCompile;
+      if (project.externalCompile) project.settings.autoCompile = false;
       await project.saveSettings();
       return json(response, 200, { settings: project.settings });
     }
