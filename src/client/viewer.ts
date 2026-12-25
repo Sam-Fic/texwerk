@@ -412,6 +412,46 @@ class PdfView {
       e.preventDefault();
       this.zoom(e.deltaY < 0 ? 1.1 : 1 / 1.1);
     }, { passive: false });
+    // Two-finger pinch zoom on touchscreens (one finger still scrolls the page).
+    const touches = new Map<number, { x: number; y: number }>();
+    let pinchStart = 0;
+    let pinchScale = 1;
+    const dist = (): number => {
+      const [a, b] = [...touches.values()];
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    };
+    this.scroll.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'touch') return;
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touches.size === 2) {
+        pinchStart = Math.max(10, dist());
+        pinchScale = this.scale;
+        this.fitWidth = false;
+        try { this.scroll.setPointerCapture(e.pointerId); } catch { /* detached */ }
+      }
+    });
+    this.scroll.addEventListener('pointermove', (e) => {
+      if (!touches.has(e.pointerId)) return;
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touches.size !== 2 || pinchStart <= 0) return;
+      e.preventDefault();
+      const rect = this.scroll.getBoundingClientRect();
+      const [a, b] = [...touches.values()];
+      const cx = (a.x + b.x) / 2 - rect.left;
+      const cy = (a.y + b.y) / 2 - rect.top;
+      const rx = (this.scroll.scrollLeft + cx) / Math.max(1, this.scroll.scrollWidth);
+      const ry = (this.scroll.scrollTop + cy) / Math.max(1, this.scroll.scrollHeight);
+      const target = Math.max(0.2, Math.min(5, pinchScale * (dist() / pinchStart)));
+      this.zoom(target / this.scale);
+      this.scroll.scrollLeft = rx * this.scroll.scrollWidth - cx;
+      this.scroll.scrollTop = ry * this.scroll.scrollHeight - cy;
+    });
+    const endTouch = (e: PointerEvent) => {
+      touches.delete(e.pointerId);
+      if (touches.size < 2) pinchStart = 0;
+    };
+    this.scroll.addEventListener('pointerup', endTouch);
+    this.scroll.addEventListener('pointercancel', endTouch);
   }
 
   /** Show the PDF (its bytes, or a URL); false if it could not be loaded or a newer load replaced it. */

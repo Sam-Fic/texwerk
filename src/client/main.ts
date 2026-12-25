@@ -3,6 +3,20 @@ import { showPicker, type Me } from './picker.ts';
 import { renderEditor } from './editor.ts';
 
 /**
+ * Keep the app shell sized to the *visible* viewport, not the layout viewport:
+ * mobile browser toolbars and the on-screen keyboard change visualViewport
+ * without updating 100vh. CSS falls back to 100dvh until this runs.
+ */
+function syncViewportHeight(): void {
+  const vv = window.visualViewport;
+  const h = vv ? vv.height : window.innerHeight;
+  document.documentElement.style.setProperty('--app-h', `${Math.round(h)}px`);
+}
+syncViewportHeight();
+window.visualViewport?.addEventListener('resize', syncViewportHeight);
+window.addEventListener('resize', syncViewportHeight);
+
+/**
  * One page, two views: without ?project= the project picker, with it the
  * editor. Without tailnet identity (--access), the first visit asks for a
  * name to show on carets and in history.
@@ -34,7 +48,7 @@ function askName(app: HTMLElement): Promise<void> {
     };
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
     app.replaceChildren(h('div', { class: 'name-page' },
-      h('div', { class: 'dialog', style: 'margin:80px auto' },
+      h('div', { class: 'dialog name-dialog', style: 'margin:80px auto' },
         h('h2', {}, 'Who are you?'),
         h('p', { class: 'muted' }, 'Collaborators see this name next to your cursor and in the history.'),
         input,

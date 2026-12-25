@@ -223,8 +223,10 @@ export class Comments {
     const pop = h('div', { class: 'comment-popover' }, ...content);
     document.body.append(pop);
     const width = pop.offsetWidth;
-    const left = Math.max(8, Math.min(rect.right + 10, window.innerWidth - width - 8));
-    const top = Math.max(46, Math.min(rect.top - 8, window.innerHeight - pop.offsetHeight - 30));
+    const vw = window.visualViewport?.width ?? window.innerWidth;
+    const vh = window.visualViewport?.height ?? window.innerHeight;
+    const left = Math.max(8, Math.min(rect.right + 10, vw - width - 8));
+    const top = Math.max(46, Math.min(rect.top - 8, vh - pop.offsetHeight - 30));
     pop.style.left = `${left}px`;
     pop.style.top = `${top}px`;
     this.popover = pop;

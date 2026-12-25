@@ -58,7 +58,8 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     e.preventDefault();
     showPicker({ me: meInfo, dismissable: true, current: project });
   });
-  const compileBtn = h('button', { class: 'primary', title: 'Compile (Ctrl+S / Ctrl+Enter)' }, '▶ Recompile');
+  const compileBtn = h('button', { class: 'primary', title: 'Compile (Ctrl+S / Ctrl+Enter)' },
+    h('span', { class: 'play-glyph' }, '▶'), h('span', { class: 'recompile-word' }, ' Recompile'));
   const compileMore = h('button', { class: 'primary', title: 'Compile settings' }, '▾');
   // The compiled PDF's size, and a warning when pages are slow to draw.
   const pdfInfoBtn = h('button', { class: 'pdf-info', hidden: true });
@@ -73,14 +74,45 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   const paneToggle = h('button', { class: 'pane-toggle', title: 'Switch between the editor and the PDF' }, 'PDF');
   paneToggle.addEventListener('click', () => {
     const showing = body.classList.toggle('show-viewer');
+    body.classList.remove('show-tree');
     paneToggle.textContent = showing ? 'Editor' : 'PDF';
+    syncMobileNav();
   });
+  // Narrow screens jump straight to any pane from one native picker instead
+  // of overflowing the toolbar with buttons.
+  type MobilePane = 'tree' | 'editor' | 'pdf' | 'log' | 'comments' | 'ai' | 'chat';
+  const mobileNav = h('select', { class: 'mobile-nav', title: 'Switch pane', 'aria-label': 'Switch pane' },
+    h('option', { value: 'editor' }, 'Editor'),
+    h('option', { value: 'tree' }, 'Files'),
+    h('option', { value: 'pdf' }, 'PDF'),
+    h('option', { value: 'log' }, 'Log'),
+    h('option', { value: 'comments' }, 'Comments'),
+    h('option', { value: 'ai' }, 'AI'),
+    h('option', { value: 'chat' }, 'Chat')) as HTMLSelectElement;
+  mobileNav.addEventListener('change', () => {
+    applyMobilePane(mobileNav.value as MobilePane);
+  });
+  function syncMobileNav(): void {
+    if (body.classList.contains('show-tree')) mobileNav.value = 'tree';
+    else if (!body.classList.contains('show-viewer')) mobileNav.value = 'editor';
+    else mobileNav.value = viewer.activeTab === 'file' ? 'pdf' : viewer.activeTab;
+    paneToggle.textContent = body.classList.contains('show-viewer') ? 'Editor' : 'PDF';
+    if (historyView) closeHistory();
+  }
+  function applyMobilePane(pane: MobilePane): void {
+    if (historyView) closeHistory();
+    body.classList.toggle('show-tree', pane === 'tree');
+    body.classList.toggle('show-viewer', pane !== 'tree' && pane !== 'editor');
+    if (pane !== 'tree' && pane !== 'editor') viewer.showTab(pane);
+    syncMobileNav();
+  }
   const roBadge = h('span', { class: 'readonly-badge', title: 'You have view-only access to this project', hidden: true }, 'view only');
   const titleEl = h('span', { class: 'title', title: project }, projectName);
   const toolbar = h('div', { class: 'toolbar' },
     brand,
     treeToggle,
     h('span', { class: 'sep' }),
+    mobileNav,
     titleEl,
     roBadge,
     h('span', { class: 'group' }, compileBtn, compileMore),
@@ -163,7 +195,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   });
   authorsMap.observe(() => scheduleAuthors());
   const editorHost = h('div', { class: 'editor-host' });
-  const editorPane = h('div', { class: 'pane' }, editorHead, editorHost);
+  const editorPane = h('div', { class: 'pane editor-pane' }, editorHead, editorHost);
 
   const tree = new FileTree({
     project: () => project, texts, bins, dirs,
@@ -184,7 +216,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
       else comments.openThread(id, rect);
     },
     onPdfLoaded: () => schedulePins(0),
-    onTabChange: (tab) => { if (tab === 'chat') chat.shown(); },
+    onTabChange: (tab) => { if (tab === 'chat') chat.shown(); syncMobileNav(); },
     onSlowPages: (pages) => { slowPages = pages; renderPdfInfo(); },
     onFigureDoubleClick: (click) => void figureMenu(click),
   });
@@ -405,6 +437,12 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   restoreLayout(body);
   treeToggle.setAttribute('aria-pressed', String(!body.classList.contains('tree-collapsed')));
   if (body.classList.contains('tree-collapsed')) treeToggle.title = 'Show Files sidebar (Ctrl+B)';
+  narrowQuery.addEventListener('change', () => {
+    if (!narrowQuery.matches) {
+      body.classList.remove('show-tree');
+      body.classList.remove('show-viewer');
+    }
+  });
   bindSplitter(leftSplit, body, 'left');
   bindSplitter(rightSplit, body, 'right');
 
@@ -611,6 +649,11 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
       if (!info) { toast(`${path} is not in the project`, 'bad'); return; }
       viewer.showFile(path, info.hash);
       tree.setViewing(path);
+      if (isNarrowViewport()) {
+        body.classList.remove('show-tree');
+        body.classList.add('show-viewer');
+        syncMobileNav();
+      }
       return;
     }
     if (currentPath !== path) {
@@ -661,6 +704,10 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
       const url = new URL(location.href);
       url.searchParams.set('file', path);
       history.replaceState(null, '', url);
+    }
+    if (isNarrowViewport() && (body.classList.contains('show-tree') || body.classList.contains('show-viewer'))) {
+      body.classList.remove('show-tree', 'show-viewer');
+      syncMobileNav();
     }
     if (line) setTimeout(() => current?.goToLine(line), 0);
     else current!.view.focus();
@@ -754,12 +801,15 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     window.clearTimeout(compileLabelTimer);
     const shownFor = Date.now() - compileClickedAt;
     if (running || shownFor < 700) {
-      compileBtn.textContent = '… Compiling';
+      compileBtn.replaceChildren(h('span', { class: 'play-glyph' }, '…'), h('span', { class: 'recompile-word' }, ' Compiling'));
       compileBtn.classList.add('busy');
       if (!running) compileLabelTimer = window.setTimeout(() => setCompile(summary), 700 - shownFor);
       if (!running) return;
     } else {
-      compileBtn.textContent = externalCompileUi() ? (hostControl?.webCompile === 'deny' ? 'Host Controlled' : '▶ Request Compile') : '▶ Recompile';
+      const deny = externalCompileUi() && hostControl?.webCompile === 'deny';
+      compileBtn.replaceChildren(
+        h('span', { class: 'play-glyph' }, deny ? '⊘' : '▶'),
+        h('span', { class: 'recompile-word' }, externalCompileUi() ? (deny ? ' Host Controlled' : ' Request Compile') : ' Recompile'));
       compileBtn.classList.remove('busy');
     }
     compileBtn.disabled = externalCompileUi() && hostControl?.webCompile === 'deny';
@@ -1168,7 +1218,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   // ------------------------------------------------------------ keys
   window.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'Enter')) { e.preventDefault(); void runCompile(); }
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b' && !isNarrowViewport()) {
       e.preventDefault();
       setTreeCollapsed(body, treeToggle, !body.classList.contains('tree-collapsed'));
     }
@@ -1191,6 +1241,12 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
 }
 
 // ------------------------------------------------------------ layout
+
+const narrowQuery = window.matchMedia('(max-width: 900px)');
+
+function isNarrowViewport(): boolean {
+  return narrowQuery.matches;
+}
 
 interface SavedLayout { tree?: number; viewer?: number; treeCollapsed?: boolean }
 

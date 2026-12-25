@@ -33,10 +33,16 @@
 html, body {
   margin: 0;
   height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
   background: var(--bg);
   color: var(--text);
   font: 12px/1.5 var(--mono);
 }
+/* Pin the body to the viewport so pull-to-refresh / rubber-banding never
+   scrolls the app shell off-screen on phones. */
+body { position: fixed; inset: 0; width: 100%; }
 
 button {
   padding: 4px 10px;
@@ -100,8 +106,10 @@ code { color: var(--cyan); }
 
 .shell {
   display: grid;
-  grid-template-rows: 38px auto minmax(0, 1fr) 24px;
-  height: 100%;
+  grid-template-rows: minmax(38px, auto) auto minmax(0, 1fr) auto;
+  height: var(--app-h, 100dvh);
+  max-height: var(--app-h, 100dvh);
+  overflow: hidden;
 }
 
 .toolbar {
@@ -175,6 +183,7 @@ code { color: var(--cyan); }
   display: flex;
   align-items: center;
   gap: 14px;
+  min-height: 24px;
   padding: 0 10px;
   border-top: 1px solid var(--line);
   background: var(--panel);
@@ -376,8 +385,10 @@ code { color: var(--cyan); }
   z-index: 1150;
   display: flex;
   width: 340px;
-  max-height: min(520px, calc(100vh - 80px));
+  max-width: calc(100vw - 16px);
+  max-height: min(520px, calc(var(--app-h, 100dvh) - 80px));
   overflow: auto;
+  overscroll-behavior: contain;
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
@@ -520,7 +531,7 @@ code { color: var(--cyan); }
 .viewer-tabs .tools .zoom { min-width: 44px; color: var(--dim); text-align: center; font-size: 11px; }
 
 .viewer-body { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #0f0f15; }
-.pdf-scroll { position: absolute; inset: 0; overflow: auto; scrollbar-gutter: stable; }
+.pdf-scroll { position: absolute; inset: 0; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; touch-action: pan-x pan-y; }
 .pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 12px; min-width: fit-content; }
 .pdf-page { position: relative; flex: none; background: #fff; box-shadow: 0 2px 10px rgb(0 0 0 / 50%); }
 .pdf-page canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -677,8 +688,9 @@ code { color: var(--cyan); }
 .dialog {
   display: flex;
   width: min(600px, calc(100vw - 56px));
-  max-height: calc(100vh - 56px);
+  max-height: calc(var(--app-h, 100dvh) - 56px);
   overflow: auto;
+  overscroll-behavior: contain;
   flex-direction: column;
   gap: 12px;
   padding: 18px;
@@ -725,6 +737,10 @@ code { color: var(--cyan); }
   position: fixed;
   z-index: 1100;
   min-width: 200px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(var(--app-h, 100dvh) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px 0;
   border: 1px solid var(--line);
   background: var(--panel);
@@ -754,7 +770,7 @@ code { color: var(--cyan); }
   top: 46px;
   right: 16px;
   z-index: 1200;
-  max-width: 420px;
+  max-width: min(420px, calc(100vw - 24px));
   padding: 9px 12px;
   border: 1px solid var(--line);
   background: var(--panel);
@@ -796,7 +812,7 @@ code { color: var(--cyan); }
   --picker-gutter: 18px;
   display: flex;
   width: calc(100vw - 48px);
-  height: calc(100vh - 48px);
+  height: calc(var(--app-h, 100dvh) - 48px);
   flex-direction: column;
   border: 1px solid var(--line);
   background: var(--panel);
@@ -891,24 +907,57 @@ button.busy { opacity: .75; cursor: progress; }
 .statusbar .flash { animation: flash-text 1.2s ease-out; }
 @keyframes flash-text { from { color: var(--text); background: rgb(158 206 106 / 20%); } to { background: transparent; } }
 .viewer-tabs .loading { padding: 0 6px; color: var(--yellow); font-size: 10.5px; }
-.pane-toggle { display: none; }
+.pane-toggle, .mobile-nav { display: none; }
 
 @media (max-width: 900px) {
-  .pane-toggle { display: inline-block; }
-  .toolbar > button:not(.pane-toggle):not(.primary), .toolbar .presence { display: none; }
-  /* Narrow layout has no tree column (and Ctrl+B cannot apply to a flex row). */
-  .body.tree-collapsed { grid-template-columns: none; }
-  .body.tree-collapsed > .tree-pane,
-  .body.tree-collapsed > .splitter:not(.right) { visibility: visible; pointer-events: auto; }
-  /* One pane at a time: a flex row, so hidden panes leave no empty columns. */
-  .body { display: flex; }
-  .body > .pane, .body > .history { flex: 1; min-width: 0; }
-  .body > .tree-pane, .body > .splitter, .body > .viewer-pane { display: none; }
+  .shell { grid-template-rows: auto 0 minmax(0, 1fr) auto; }
+  .toolbar { min-height: 44px; gap: 6px; padding: 4px 8px; overflow: hidden; }
+  .toolbar .sep, .toolbar .presence, .toolbar .tree-toggle, .toolbar .pane-toggle, .toolbar > .spacer { display: none !important; }
+  .toolbar > button:not(.primary), .toolbar .pdf-info { display: none; }
+  .mobile-nav { display: block; flex: 0 0 auto; max-width: 138px; min-height: 32px; padding: 4px 22px 4px 8px; font-size: 14px; }
+  .toolbar .title { flex: 1 1 auto; min-width: 0; }
+  .toolbar .brand { flex: none; font-size: 11px; }
+
+  /* One pane at a time in a flex row; Files, Editor and Viewer can each fill it. */
+  .body, .body.tree-collapsed { display: flex; grid-template-columns: none; }
+  .body > .pane, .body > .history { flex: 1 1 auto; min-width: 0; }
+  .body > .tree-pane, .body > .splitter, .body > .viewer-pane,
+  .body.tree-collapsed > .tree-pane, .body.tree-collapsed > .splitter {
+    display: none;
+    visibility: visible;
+    pointer-events: auto;
+  }
   .body.show-viewer > .viewer-pane { display: flex; }
-  .body.show-viewer > .pane:not(.viewer-pane) { display: none; }
-  .picker { --picker-columns: minmax(0, 1fr) 90px; width: 100vw; height: 100vh; }
-  .picker-row .picker-cell:nth-child(n+4) { display: none; }
+  .body.show-viewer > .editor-pane { display: none; }
+  .body.show-tree > .tree-pane { display: flex; }
+  .body.show-tree > .editor-pane, .body.show-tree > .viewer-pane, .body.show-tree > .history { display: none; }
+  .tree-collapse-btn { display: none; }
+
+  /* Tabs and PDF tools wrap onto extra rows rather than clipping off-screen. */
+  .viewer-tabs { flex-wrap: wrap; height: auto; min-height: 36px; overflow: visible; }
+  .viewer-tabs .tab { flex: none; min-height: 36px; padding: 0 9px; }
+  .viewer-tabs .tab span.fname { max-width: 120px; }
+  .viewer-tabs .tools { flex: 0 0 auto; flex-wrap: nowrap; margin-left: auto; padding: 2px 6px; min-height: 32px; }
+  .viewer-tabs .tools:empty { display: none; }
+  .comments-bar { flex-wrap: wrap; }
+  .editor-pane .pane-head { flex-wrap: wrap; height: auto; min-height: 32px; padding: 4px 8px; row-gap: 4px; }
+
+  /* History stacks its list above the diff instead of a 320px left column. */
+  .history { display: flex; flex-direction: column; grid-column: auto; }
+  .history-list { flex: 0 1 32%; max-height: 32%; border-right: 0; border-bottom: 1px solid var(--line); }
+  .history-main { flex: 1 1 auto; min-height: 0; }
+
+  .statusbar { padding-top: 2px; padding-bottom: max(2px, env(safe-area-inset-bottom)); font-size: 10.5px; gap: 10px; }
+  .statusbar input { width: 96px !important; }
+  .tree-row { min-height: 32px; }
+  .tree-hint { display: none; }
+
+  .picker { --picker-columns: minmax(0, 1fr) 90px; width: calc(100vw - 24px); height: calc(var(--app-h, 100dvh) - 24px); }
+  .picker-head { flex-wrap: wrap; gap: 8px; }
+  .picker-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .picker-actions { width: auto; }
+  .picker-row .picker-cell:nth-child(n+4) { display: none; }
+  .picker-list { overscroll-behavior: contain; }
 }
 
 /* On a phone the projects browser is the whole page, and a row is a name with
@@ -919,8 +968,7 @@ button.busy { opacity: .75; cursor: progress; }
   .picker {
     --picker-gutter: 12px;
     width: 100vw;
-    height: 100vh;
-    height: 100dvh;
+    height: var(--app-h, 100dvh);
     border: 0;
     padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
   }
@@ -1018,3 +1066,81 @@ button.busy { opacity: .75; cursor: progress; }
 .cm-spell-grammar { text-decoration: underline wavy var(--accent); text-decoration-thickness: 1px; text-underline-offset: 3px; text-decoration-skip-ink: none; }
 .menu .menu-head.figure-name { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: none; letter-spacing: 0; }
 .menu .menu-head.spell-message { text-transform: none; letter-spacing: 0; max-width: 320px; white-space: normal; }
+
+/* ---------------------------------------------------------------- touch & phone ergonomics */
+
+/* iOS zooms the whole page on focus of inputs/contenteditables under 16px,
+   which looks like "horizontal overflow". Keep touch font sizes >= 16px. */
+@media (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']), textarea, select { font-size: 16px; }
+  .cm-editor { font-size: 16px; }
+  .cm-panel.cm-search input, .cm-panel.cm-search button { font-size: 16px; }
+  .tree-row input.rename { height: 30px; font-size: 16px; }
+  .tree-row:has(input.rename) { height: auto; min-height: 38px; }
+  .pdf-pin { width: 20px; height: 18px; }
+  .pdf-ai-pin { min-width: 22px; font-size: 10px; line-height: 16px; }
+  .menu .hint { display: none; }
+}
+
+@media (hover: none) {
+  .tree-row.selected .row-actions { display: flex; }
+}
+
+@media (max-width: 640px) {
+  .shell {
+    padding-top: env(safe-area-inset-top);
+    padding-right: env(safe-area-inset-right);
+    padding-left: env(safe-area-inset-left);
+  }
+  .recompile-word { display: none; }
+  .toolbar .group > button + button { padding-left: 7px; padding-right: 7px; }
+  .mobile-nav { max-width: 116px; }
+
+  /* Dialogs become bottom sheets within the visible viewport. */
+  .backdrop { padding: 0; place-items: end stretch; }
+  .dialog, .dialog.wide {
+    width: 100%;
+    max-height: calc(var(--app-h, 100dvh) * 0.92);
+    padding: 14px 14px calc(14px + env(safe-area-inset-bottom));
+    border-right: 0;
+    border-left: 0;
+    gap: 10px;
+  }
+  .dialog .row { flex-wrap: wrap; }
+  .dialog .row > input, .dialog .row > select { flex: 1 1 140px; }
+  .dialog .actions { flex-wrap: wrap; }
+  .dialog .actions > button { flex: 1 1 auto; min-height: 38px; }
+  .dialog .kv { grid-template-columns: minmax(76px, auto) minmax(0, 1fr); }
+
+  .name-page { min-height: 100%; display: grid; place-items: center; padding: 12px; }
+  .name-page .name-dialog { margin: 0 !important; max-width: 420px; border: 1px solid var(--line); }
+
+  /* Comment / AI popovers anchor to the bottom sheet area, never off-screen. */
+  .comment-popover {
+    left: 8px !important;
+    right: 8px !important;
+    top: auto !important;
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    width: auto;
+    max-height: min(58dvh, calc(var(--app-h, 100dvh) - 120px));
+  }
+  .comment-popover .actions { flex-wrap: wrap; }
+
+  .toast { left: 12px; right: 12px; top: calc(50px + env(safe-area-inset-top)); max-width: none; }
+
+  .menu { min-width: 180px; max-width: calc(100vw - 16px); }
+  .menu button, .menu label.item { min-height: 38px; font-size: 13px; }
+
+  .pdf-find { left: 8px; right: 8px; }
+  .pdf-find input { flex: 1; width: auto; min-width: 0; font-size: 16px; }
+  .pdf-pages { padding: 10px; gap: 8px; }
+
+  .ai-bar .ai-filter { max-width: none; flex: 1 1 120px; }
+  .ai-card-actions { flex-wrap: wrap; }
+  .ai-card-actions button { min-height: 32px; }
+  .chat-compose { padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); }
+}
+.cm-scroller { overscroll-behavior: contain; }
+@media (pointer: coarse) { .pdf-scroll { scrollbar-gutter: auto; } }
+.cm-scroller { overscroll-behavior: contain; }
+@media (pointer: coarse) { .pdf-scroll { scrollbar-gutter: auto; } }

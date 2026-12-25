@@ -201,8 +201,15 @@ export function menu(anchor: HTMLElement, items: Node[]): () => void {
   document.body.append(node);
   const rect = anchor.getBoundingClientRect();
   const width = node.offsetWidth;
-  node.style.top = `${rect.bottom + 2}px`;
-  node.style.left = `${Math.max(4, Math.min(rect.left, window.innerWidth - width - 4))}px`;
+  const height = node.offsetHeight;
+  const vw = window.visualViewport?.width ?? window.innerWidth;
+  const vh = window.visualViewport?.height ?? window.innerHeight;
+  let top = rect.bottom + 2;
+  // Flip above the anchor when there is no room below, so menus never open off-screen.
+  if (top + height > vh - 8 && rect.top - height - 2 >= 8) top = rect.top - height - 2;
+  else top = Math.max(8, Math.min(top, vh - height - 8));
+  node.style.top = `${Math.round(top)}px`;
+  node.style.left = `${Math.round(Math.max(8, Math.min(rect.left, vw - width - 8)))}px`;
   const close = () => {
     node.remove();
     document.removeEventListener('mousedown', outside, true);
