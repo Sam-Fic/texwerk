@@ -21,6 +21,22 @@
 >   `--control-token <token>` (or env `TEXWERK_CONTROL_TOKEN`; required with
 >   `--external-compile`, never passed on the command line by NeoSetzer so it
 >   stays out of host process listings).
+> - **Arbitrary project directories (`--project` / `--project-map`)**: besides
+>   treating every subfolder of `<projectsRootDir>` as a project, this fork can
+>   register any existing directory directly as a project:
+>   - `--project /path/to/paper` (repeatable): project id is the folder basename.
+>   - `--project-map <id>=/path/to/paper` (repeatable): explicit logical id.
+>   - `<projectsRootDir>` positional argument may be omitted when `--project` or
+>     `--project-map` is given; a state root `~/.texwerk-projects` is used instead
+>     of writing `.trash` next to the user's folders.
+>   - Clients only ever address projects by their validated logical id
+>     (`cleanProjectId`, no slashes/dot-names), never by a filesystem path, so
+>     `?project=` path traversal remains impossible. Externally registered
+>     projects show up in `/api/projects` and support normal editing, mirror
+>     bridge and PDFs, but API rename/move/delete on them returns `409` (folders
+>     are only ever moved or deleted in TeXWerk's own catalog root). `startServer`
+>     accepts the same mapping as `options.projectDirs` (`Record<id, absDir>`).
+>     NeoSetzer passes `--project-map <id>=<boundDir>` for its shared project.
 > - **Host HTTP API** (requires `Authorization: Bearer <token>`, verified with a
 >   timing-safe comparison):
 >   - `GET/POST /api/host/policy`: read/update `{ compilerLabel, webCompile }`;

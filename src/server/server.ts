@@ -37,7 +37,11 @@ import { DEFAULT_TAILSCALED_SOCKET, tailnetWhoIs, type TailnetUser } from './tai
  * again over HTTPS on the tailnet address (see tailscaleIdentity.ts).
  *
  * Every top-level folder of `rootDir` is a project (and a git repository).
- * Nothing outside `rootDir` is ever read or written.
+ * Every project lives either directly under `rootDir` or at an explicit
+ * absolute directory registered by the server operator via `projectDirs`
+ * (CLI `--project` / `--project-map`). Clients can only address a project by
+ * its validated logical id (`cleanProjectId`), never by a filesystem path,
+ * so `..` or absolute paths in `?project=` are still rejected with 400.
  */
 
 export interface ServerOptions {
@@ -62,6 +66,13 @@ export interface ServerOptions {
   controlToken?: string | null;
   /** Label reported to browser clients for the host's compiler. */
   compilerLabel?: string;
+  /**
+   * Explicit project id -> arbitrary directory mapping (directories must
+   * already exist). Ids must be single top-level names. Externally registered
+   * projects are listed and edited normally, but cannot be renamed, moved or
+   * deleted into trash through the API (409).
+   */
+  projectDirs?: Record<string, string>;
 }
 
 export interface TlsOptions {
@@ -213,9 +224,25 @@ export async function startServer(options: ServerOptions) {
 
   // --------------------------------------------------------- the catalog
 
+  /** Explicit operator-registered external project directories, keyed by logical id. */
+  const externalDirs = new Map<string, string>();
+  for (const [rawId, rawDir] of Object.entries(options.projectDirs ?? {})) {
+    const clean = cleanProjectId(rawId);
+    if (!clean || clean.includes('/')) {
+      throw new Error(`invalid external project id "${rawId}": must be a single top-level name`);
+    }
+    const abs = resolve(rawDir);
+    if (!existsSync(abs) || !statSync(abs).isDirectory()) {
+      throw new Error(`external project directory does not exist or is not a directory: ${abs}`);
+    }
+    externalDirs.set(clean, abs);
+  }
+
   function dirOf(id: string): string {
     const clean = cleanProjectId(id);
     if (!clean) throw new HttpError(400, 'invalid project or folder name');
+    const external = externalDirs.get(clean);
+    if (external) return external;
     return join(rootDir, ...clean.split('/'));
   }
 
@@ -320,6 +347,7 @@ export async function startServer(options: ServerOptions) {
       try { entries = await readdir(dir, { withFileTypes: true }); } catch { return 0; }
       for (const e of entries) {
         if (!e.isDirectory() || e.name.startsWith('.')) continue;
+        if (!rel && externalDirs.has(e.name)) continue;
         const childDir = join(dir, e.name);
         const id = rel ? `${rel}/${e.name}` : e.name;
         if (!cleanProjectId(id)) continue;
@@ -363,6 +391,29 @@ export async function startServer(options: ServerOptions) {
       return accessible;
     };
     await walk(rootDir, '');
+    for (const [id, dir] of externalDirs) {
+      const projectAccess = access ? await readAccess(dir, access) : null;
+      const role = access ? roleFor(identity.login, projectAccess!, access) : 'owner';
+      if (!role) continue;
+      const dirStat = await stat(dir);
+      let editedAt = dirStat.mtimeMs;
+      const createdAt = dirStat.birthtimeMs > 0 ? dirStat.birthtimeMs : Math.min(dirStat.mtimeMs, dirStat.ctimeMs);
+      try { editedAt = Math.max(editedAt, (await stat(join(dir, '.texwerk', 'history', 'log.jsonl'))).mtimeMs); } catch { /* never edited here */ }
+      const open = projects.get(id);
+      const p = open ? await open.catch(() => null) : null;
+      const people = p ? [...new Set([...p.conns].map((c) => (c.bridge ? `${c.identity.name} · agent` : c.identity.name)))] : [];
+      outProjects.push({
+        id, name: id, folder: '',
+        files: p ? p.allFiles().length : await countFiles(dir),
+        editedAt, createdAt, editors: people.length, people,
+        owner: projectAccess?.owner,
+        visibility: projectAccess?.visibility,
+        publicRole: projectAccess?.publicRole,
+        role,
+        canManage: !access || canManage(identity.login, projectAccess!, access),
+        sharedWithMe: projectAccess?.sharedWith.some((s) => s.login === identity.login),
+      });
+    }
     outProjects.sort((a, b) => b.editedAt - a.editedAt);
     outFolders.sort((a, b) => a.name.localeCompare(b.name));
     return { projects: outProjects, folders: outFolders };
@@ -636,6 +687,9 @@ export async function startServer(options: ServerOptions) {
      * document (the epoch travels with the folder), unsent edits included.
      */
     const relocate = async (from: string, to: string, live = false) => {
+      if (externalDirs.has(from) || externalDirs.has(to)) {
+        throw new HttpError(409, 'externally registered project directories cannot be moved or renamed by TeXWerk');
+      }
       if (existsSync(dirOf(to))) throw new HttpError(409, `"${to.split('/').pop()}" already exists there`);
       if (relocating.has(from)) throw new HttpError(409, 'this project is being renamed');
       relocating.add(from);
@@ -739,6 +793,9 @@ export async function startServer(options: ServerOptions) {
     if (path === '/api/projects/delete' && method === 'POST') {
       const id = cleanProjectId(projectParam ?? '') ?? '';
       await requireRole(identity, id, 'manage');
+      if (externalDirs.has(id)) {
+        throw new HttpError(409, 'externally registered project directories cannot be deleted from TeXWerk');
+      }
       if (relocating.has(id)) throw new HttpError(409, 'this project is being renamed');
       relocating.add(id);
       let conns: Conn[] = [];
