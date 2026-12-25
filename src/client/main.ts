@@ -1,4 +1,4 @@
-import { api, h, storedName, storeName } from './ui.ts';
+import { api, consumeUrlName, h, storedName, storeName } from './ui.ts';
 import { showPicker, type Me } from './picker.ts';
 import { renderEditor } from './editor.ts';
 
@@ -8,6 +8,7 @@ import { renderEditor } from './editor.ts';
  * name to show on carets and in history.
  */
 async function boot(): Promise<void> {
+  consumeUrlName();
   const app = document.getElementById('app')!;
   const me = await api<Me>('GET', '/api/me');
   if (!me.access && !storedName()) {

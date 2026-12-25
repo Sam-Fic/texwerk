@@ -17,6 +17,13 @@
 > - **Web compile policy (`webCompile`)**: `auto` (default — request is forwarded
 >   to the host), `ask` (host user approves), `deny` (host-only builds).
 >   Switchable at runtime by the host via the policy API.
+> - **URL launch parameters**: `?name=<name>` (e.g. NeoSetzer's local "open in
+>   browser" URL) is adopted into `localStorage['texwerk-name']` when that browser
+>   profile has no stored name yet, then removed from the address bar with
+>   `history.replaceState`. Existing stored names are never overwritten. In
+>   external-compile mode NeoSetzer also seeds its current preview PDF via
+>   `/api/host/compile` right after session sync so first-time viewers see the
+>   existing PDF immediately without triggering a rebuild.
 > - **CLI / launch flags**: `--external-compile --compiler-label "<label>"` plus
 >   `--control-token <token>` (or env `TEXWERK_CONTROL_TOKEN`; required with
 >   `--external-compile`, never passed on the command line by NeoSetzer so it

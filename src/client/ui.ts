@@ -29,6 +29,25 @@ export function storeName(name: string): void {
   try { localStorage.setItem(NAME_KEY, name); } catch { /* private window */ }
 }
 
+/**
+ * NeoSetzer's "open in browser" link carries ?name=<display name> so the host
+ * does not have to type the name again in its own browser. Adopt it only when
+ * this browser profile has no stored name yet (an existing choice wins), then
+ * strip it from the address bar so bookmarks/refreshes do not keep re-applying it.
+ */
+export function consumeUrlName(): void {
+  try {
+    const u = new URL(location.href);
+    const raw = u.searchParams.get('name');
+    if (raw === null) return;
+    u.searchParams.delete('name');
+    const clean = raw.trim().slice(0, 60);
+    if (clean && !storedName()) storeName(clean);
+    const next = u.pathname + (u.searchParams.size > 0 ? u.search : '') + u.hash;
+    history.replaceState(null, '', next);
+  } catch { /* non-DOM test environment */ }
+}
+
 /** Every request carries the typed name (ignored when tailnet identity is on). */
 export function withName(url: string): string {
   const u = new URL(url, location.href);
