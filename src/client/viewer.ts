@@ -418,7 +418,15 @@ class PdfView {
   async load(source: Uint8Array | string): Promise<boolean> {
     const token = ++this.loadToken;
     const started = performance.now();
-    const task = pdfjs.getDocument(typeof source === 'string' ? { url: source } : { data: source });
+    const task = pdfjs.getDocument({
+      ...(typeof source === 'string' ? { url: source } : { data: source }),
+      // Served from dist/client by the Vite copyPdfJsAssets plugin. Without
+      // cMapUrl, CID Type 0C fonts (ctex/Fandol) fail font translation and drop all CJK text.
+      cMapUrl: '/cmaps/',
+      cMapPacked: true,
+      standardFontDataUrl: '/standard_fonts/',
+      wasmUrl: '/wasm/',
+    });
     const pages: typeof this.pages = [];
     let doc: PDFDocumentProxy;
     try {

@@ -1,5 +1,29 @@
+import { cpSync, existsSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
+
+/**
+ * pdf.js needs CMap tables (for CID fonts such as XeLaTeX/ctex Fandol subsets),
+ * standard fonts and decoder WASM binaries at runtime. Vite does not copy them
+ * from node_modules on its own; without cmaps, CJK glyphs silently fail to load
+ * (`Ensure that the cMapUrl API parameter is provided`) and render blank.
+ */
+function copyPdfJsAssets(): Plugin {
+  return {
+    name: 'texwerk-copy-pdfjs-assets',
+    closeBundle() {
+      const root = resolve(__dirname, 'node_modules/pdfjs-dist');
+      const out = resolve(__dirname, 'dist/client');
+      for (const dir of ['cmaps', 'standard_fonts', 'wasm']) {
+        const src = resolve(root, dir);
+        if (!existsSync(src)) continue;
+        const dest = resolve(out, dir);
+        mkdirSync(dest, { recursive: true });
+        cpSync(src, dest, { recursive: true });
+      }
+    },
+  };
+}
 
 /**
  * y-codemirror.next hands remote cursors to Yjs as raw JSON. A caret at the
@@ -24,7 +48,7 @@ function fixRemoteCursors(): Plugin {
 /** The browser client. `npm run build` emits dist/client, which the server serves. */
 export default defineConfig({
   root: resolve(__dirname, 'src/client'),
-  plugins: [fixRemoteCursors()],
+  plugins: [fixRemoteCursors(), copyPdfJsAssets()],
   base: './',
   resolve: { alias: { '@shared': resolve(__dirname, 'src/shared') } },
   build: {
