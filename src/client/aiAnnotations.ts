@@ -66,7 +66,10 @@ export class AiAnnotationsPanel {
     document.addEventListener('mousedown', (e) => {
       const target = e.target as HTMLElement | null;
       if (!this.popover || !target) return;
-      if (this.popover.contains(target) || target.closest('.cm-ai-marker, .cm-ai-range, .pdf-ai-pin, .pdf-ai-mark, .ai-popover')) return;
+      // Keep the selection tooltip (.cm-comment-tip holds both Comment and ✨ AI)
+      // out of outside-click closing: otherwise the button's mousedown opens the
+      // composer and bubbling to document closes it in the very same click.
+      if (this.popover.contains(target) || target.closest('.cm-ai-marker, .cm-ai-range, .pdf-ai-pin, .pdf-ai-mark, .ai-popover, .cm-comment-tip')) return;
       this.closePopover();
     });
     document.addEventListener('keydown', (e) => {
