@@ -16,6 +16,7 @@ import {
 } from '../shared/protocol.ts';
 import { setYText } from '../shared/textDiff.ts';
 import { allThreads, type CommentMessage, type CommentThread, type ThreadMap } from '../shared/comments.ts';
+import type { AiAnnotationStored } from '../shared/aiAnnotations.ts';
 import { chatArray, cleanMessage, findMentions, fromJsonl, toJsonl, type ChatMessage, type ChatRef } from '../shared/chat.ts';
 import { authorRuns } from '../shared/provenance.ts';
 import { isMassDeletion, MASS_DELETION_WINDOW_MS } from '../shared/deletionGuard.ts';
@@ -98,6 +99,9 @@ export class Project {
   readonly texts: Y.Map<Y.Text>;
   readonly bins: Y.Map<BinInfo>;
   readonly comments: Y.Map<ThreadMap>;
+  /** NeoSetzer AI annotations (owned/reconciled with the host's AiAnnotations). */
+  readonly aiAnnotations: Y.Map<AiAnnotationStored>;
+  readonly aiAnnotationMeta: Y.Map<unknown>;
   readonly chat: Y.Array<ChatMessage>;
   readonly authors: Y.Map<AuthorInfo>;
   /** The server's own client id, and the ids it writes under for each author (see transactAs). */
@@ -141,6 +145,8 @@ export class Project {
     this.texts = this.doc.getMap('text');
     this.bins = this.doc.getMap('bin');
     this.comments = this.doc.getMap('comments');
+    this.aiAnnotations = this.doc.getMap('aiAnnotations');
+    this.aiAnnotationMeta = this.doc.getMap('aiAnnotationMeta');
     this.chat = chatArray(this.doc);
     this.authors = this.doc.getMap('authors');
     this.homeClient = this.doc.clientID;
@@ -1152,6 +1158,61 @@ export class Project {
         messages.insert(index, [{ ...message, text, edited: Date.now() }]);
       }
     }, { author: login });
+  }
+
+  // ----------------------------------------------------- NeoSetzer AI annotations
+
+  createAiAnnotation(path: string, from: number, to: number, comment: string, preset: string | null, author: string, login: string): string {
+    const ytext = this.texts.get(path);
+    if (!ytext) throw new Error(`"${path}" is not a text file`);
+    const content = ytext.toString();
+    const a = Math.max(0, Math.min(from, content.length));
+    const b = Math.max(a, Math.min(to, content.length));
+    if (b <= a) throw new Error('select some text to annotate');
+    const anchor = this.anchor(path, a, b, content.slice(a, b));
+    if (!anchor) throw new Error('could not anchor the selection');
+    let id = randomUUID().slice(0, 8);
+    while (this.aiAnnotations.has(id)) id = randomUUID().slice(0, 8);
+    const now = Date.now();
+    this.aiAnnotations.set(id, {
+      path,
+      start: anchor.start,
+      end: anchor.end,
+      number: 0,
+      quote: content.slice(a, b),
+      comment: comment.slice(0, 20_000),
+      preset: preset ? preset.slice(0, 200) : null,
+      sent: false,
+      author,
+      login,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return id;
+  }
+
+  updateAiAnnotation(id: string, patch: { comment?: string; preset?: string | null; sent?: boolean }): void {
+    const old = this.aiAnnotations.get(id);
+    if (!old) throw new Error('no such AI annotation');
+    const next: AiAnnotationStored = {
+      ...old,
+      ...(patch.comment !== undefined ? { comment: String(patch.comment).slice(0, 20_000) } : {}),
+      ...(patch.preset !== undefined ? { preset: patch.preset ? String(patch.preset).slice(0, 200) : null } : {}),
+      ...(patch.sent !== undefined ? { sent: Boolean(patch.sent) } : {}),
+      updatedAt: Date.now(),
+    };
+    this.aiAnnotations.set(id, next);
+  }
+
+  deleteAiAnnotation(id: string): void {
+    if (!this.aiAnnotations.has(id)) throw new Error('no such AI annotation');
+    this.aiAnnotations.delete(id);
+  }
+
+  requestAiSend(action: 'send' | 'send_all', ids: string[], by: string): void {
+    this.aiAnnotationMeta.set('command', {
+      cid: randomUUID(), action, ids, by, ts: Date.now(),
+    });
   }
 
   // ---------------------------------------------------------------- chat

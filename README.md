@@ -56,6 +56,29 @@
 >     `log`, `issues` and `ok`, reuses the native PDF hash/delta state and
 >     broadcasts the standard `compile` event so browsers use the normal PDF
 >     viewer, log panel and SyncTeX.
+> - **NeoSetzer AI annotations in WebUI** (works with or without
+>   `--external-compile`): a right-hand **AI** tab lists NeoSetzer's per-document
+>   `AiAnnotations` live, with preset selector, instruction editing, Send / Send
+>   All, delete, and a Sent / History group. Selecting source text shows a
+>   **✨ AI** selection button (`Ctrl+Alt+A`) to create a new AI annotation; unsent
+>   annotations highlight the source in amber with numbered gutter markers and
+>   show amber pins on the PDF (jumping to source on click). Data lives in two
+>   top-level `Y.Doc` maps so it persists with the project state and syncs
+>   directly to NeoSetzer's sidecar:
+>   - `aiAnnotations` (`id -> { path, start, end, number, quote, comment, preset,
+>     sent, author, login, createdAt, updatedAt }`, where `start`/`end` are JSON
+>     `Y.RelativePosition`s into `text` so ranges follow edits).
+>   - `aiAnnotationMeta`: `presets`, `aiEnabled`, `command` (web Send requests
+>     `{ cid, action, ids, by, ts }` consumed by NeoSetzer's `AnnotationSender`)
+>     and `result` (host acknowledgement `{ cid, ok, message, ts }` toasted in
+>     the browser).
+>   - `GET /api/ai-annotations` returns `{ annotations, presets, aiEnabled }`;
+>     `POST /api/ai-annotations` takes `op: 'create' | 'update' | 'delete' | 'send'
+>     | 'send_all'`. Any project member may draft/edit/delete AI annotations;
+>     `send` and `send_all` require an edit-capable role (`403` for `view` role)
+>     because they dispatch the host machine's AI agent. Browser clients must
+>     use this HTTP API rather than mutating `aiAnnotations` directly so server
+>     validation and role checks apply. Test: `test/ai-annotations.test.ts`.
 > - **Syncing with upstream**: add `upstream` pointing to
 >   `https://github.com/vsitzmann/texwerk`, merge/rebase upstream `main`, and run
 >   `npm run typecheck`, `npm run build` and `node --test test/external-compile.test.ts`

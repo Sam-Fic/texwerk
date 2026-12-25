@@ -8,6 +8,8 @@ import { FileTree } from './tree.ts';
 import { HistoryView } from './historyView.ts';
 import { Viewer, type FigureClick, type PdfPin, type SlowPage } from './viewer.ts';
 import { Comments } from './comments.ts';
+import { AiAnnotationsPanel } from './aiAnnotations.ts';
+import { aiPresetName, aiPresets } from '@shared/aiAnnotations.ts';
 import { Chat } from './chat.ts';
 import { authorRuns } from '@shared/provenance.ts';
 import { findInclude, graphicsPaths, resolveGraphic } from '@shared/figures.ts';
@@ -173,7 +175,10 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     onJumpToSource: (file, line) => openFile(file, line),
     onCloseFile: () => tree.setViewing(null),
     onSyncFromCursor: () => void syncToPdf(),
-    onPinClick: (id, rect) => comments.openThread(id, rect),
+    onPinClick: (id, rect) => {
+      if (id.startsWith('ai:')) aiPanel.openAnnotation(id.slice(3), rect);
+      else comments.openThread(id, rect);
+    },
     onPdfLoaded: () => schedulePins(0),
     onTabChange: (tab) => { if (tab === 'chat') chat.shown(); },
     onSlowPages: (pages) => { slowPages = pages; renderPdfInfo(); },
@@ -273,6 +278,24 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   });
   viewer.setCommentsPanel(comments.panel, comments.openCount);
 
+  // -------------------------------------------------- NeoSetzer AI annotations
+  const aiPanel = new AiAnnotationsPanel({
+    project: () => project,
+    doc,
+    canSend: () => !readOnly,
+    reveal: (a) => {
+      if (a.from === null || a.to === null) return;
+      openFile(a.path);
+      setTimeout(() => current?.selectRange(a.from!, a.to!), 0);
+    },
+    onChange: () => {
+      updateEditorAiMarks();
+      viewer.setAiPanel(aiPanel.panel, aiPanel.pendingCount);
+      schedulePins(400);
+    },
+  });
+  viewer.setAiPanel(aiPanel.panel, aiPanel.pendingCount);
+
   // ------------------------------------------------------------ chat
   const chat = new Chat({
     project: () => project,
@@ -301,6 +324,19 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     current.setComments(comments.visible(currentPath).map((t) => ({
       id: t.id, from: t.from!, to: t.to!, color: colorFor(t.login.replace(/:agent$/, '')), replies: t.messages.length,
     })));
+    updateEditorAiMarks();
+  }
+
+  function updateEditorAiMarks(): void {
+    if (!current || !currentPath) return;
+    const presets = aiPresets(doc);
+    current.setAiMarks(aiPanel.visible(currentPath).map((a) => ({
+      id: a.id,
+      from: a.from!,
+      to: a.to!,
+      number: a.number,
+      tooltip: `AI #${a.number || '?'}${aiPresetName(presets, a.preset) ? ` · ${aiPresetName(presets, a.preset)}` : ''}\n${a.comment || 'Preset instruction'}`.slice(0, 400),
+    })));
   }
 
   /** Open a thread from a chat reference or a comment link: its card and its text. */
@@ -324,20 +360,33 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   }
   async function refreshPins(): Promise<void> {
     const threads = comments.visible();
-    if (!viewer.pdfLoaded || !threads.length) { viewer.setPins([]); return; }
+    const aiItems = aiPanel.visible();
+    if (!viewer.pdfLoaded || (!threads.length && !aiItems.length)) { viewer.setPins([]); return; }
     const request = ++pinsRequest;
+    const targets = [
+      ...threads.map((t) => ({ kind: 'comment' as const, file: t.path, line: t.line, t })),
+      ...aiItems.map((a) => ({ kind: 'ai' as const, file: a.path, line: a.line ?? 1, a })),
+    ];
     try {
       const r = await api<{ results: Array<{ page: number; x: number; top: number; bottom: number } | null> }>('POST', `/api/synctex/lines?project=${encodeURIComponent(project)}`,
-        { items: threads.map((t) => ({ file: t.path, line: t.line })) });
+        { items: targets.map((x) => ({ file: x.file, line: x.line })) });
       if (request !== pinsRequest) return;
       const pins: PdfPin[] = [];
-      for (const [i, t] of threads.entries()) {
+      for (const [i, target] of targets.entries()) {
         const pos = r.results[i];
         if (!pos) continue;
         // SyncTeX knows the paragraph; the PDF's own text says where the words are.
-        const spot = await viewer.locate(pos.page, pos.top, pos.bottom, t.quote, pos.x);
+        const spot = await viewer.locate(pos.page, pos.top, pos.bottom, target.kind === 'ai' ? target.a.quote : target.t.quote, pos.x);
         if (!spot) continue;
-        pins.push({ id: t.id, page: pos.page, x: spot.x, y: spot.y, width: spot.width, height: spot.height, color: colorFor(t.login.replace(/:agent$/, '')), title: `${t.messages[0]?.author}: ${t.messages[0]?.text ?? ''}`.slice(0, 200) });
+        if (target.kind === 'comment') {
+          const t = target.t;
+          pins.push({ id: t.id, page: pos.page, x: spot.x, y: spot.y, width: spot.width, height: spot.height, color: colorFor(t.login.replace(/:agent$/, '')), title: `${t.messages[0]?.author}: ${t.messages[0]?.text ?? ''}`.slice(0, 200) });
+        } else {
+          const a = target.a;
+          const pname = aiPresetName(aiPresets(doc), a.preset) || a.preset || '';
+          const title = `AI #${a.number || '?'}${pname ? ` · ${pname}` : ''}${a.comment ? `: ${a.comment}` : ''}`;
+          pins.push({ id: `ai:${a.id}`, page: pos.page, x: spot.x, y: spot.y, width: spot.width, height: spot.height, color: '#e5a50a', title: title.slice(0, 240), kind: 'ai', label: String(a.number || 'AI') });
+        }
       }
       if (request !== pinsRequest) return;
       viewer.setPins(pins);
@@ -582,6 +631,11 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
           comments.compose(path, from, to, quote, rect, () => current?.view.focus());
         },
         onOpenThread: (ids, rect) => comments.openThread(ids[0], rect),
+        onAiAnnotate: (from, to, rect) => {
+          const quote = ytext.toString().slice(from, to);
+          aiPanel.compose(path, from, to, quote, rect, () => current?.view.focus());
+        },
+        onOpenAiAnnotation: (id, rect) => aiPanel.openAnnotation(id, rect),
       });
       currentPath = path;
       updateEditorComments();

@@ -139,8 +139,8 @@ function build(marks: CommentMark[], state: State) {
   return { marks, deco: Decoration.set(ranges, true), gutter: RangeSet.of(gutterMarks, true) };
 }
 
-/** The little Comment button beside a non-empty selection. */
-function commentTooltip(onComment: () => void) {
+/** The little Comment / AI Annotation buttons beside a non-empty selection. */
+function commentTooltip(onComment: () => void, onAiAnnotate?: () => void) {
   return StateField.define<readonly Tooltip[]>({
     create: () => [],
     update(_value, tr) {
@@ -153,12 +153,20 @@ function commentTooltip(onComment: () => void) {
         arrow: false,
         create: () => {
           const dom = document.createElement('div');
-          dom.className = 'cm-comment-tip';
+          dom.className = 'cm-comment-tip cm-tip-group';
           const b = document.createElement('button');
           b.textContent = '💬 Comment';
           b.title = 'Comment on the selected text (Ctrl+Alt+M)';
           b.addEventListener('mousedown', (e) => { e.preventDefault(); onComment(); });
           dom.append(b);
+          if (onAiAnnotate) {
+            const ai = document.createElement('button');
+            ai.className = 'cm-ai-tip-btn';
+            ai.textContent = '✨ AI';
+            ai.title = 'Add a NeoSetzer AI annotation on the selected text (Ctrl+Alt+A)';
+            ai.addEventListener('mousedown', (e) => { e.preventDefault(); onAiAnnotate(); });
+            dom.append(ai);
+          }
           return { dom };
         },
       }];
@@ -166,6 +174,82 @@ function commentTooltip(onComment: () => void) {
     provide: (f) => showTooltip.computeN([f], (state) => state.field(f)),
   });
 }
+
+// --------------------------------------------------------- AI annotations
+
+/** A NeoSetzer AI annotation range as the editor draws it (unsent only). */
+export interface AiMark {
+  id: string;
+  from: number;
+  to: number;
+  number: number;
+  tooltip: string;
+}
+
+const AI_COLOR = '#e5a50a';
+const setAiEffect = StateEffect.define<AiMark[]>();
+
+class AiMarker extends GutterMarker {
+  readonly ids: string[];
+  readonly label: string;
+  readonly tooltip: string;
+  constructor(ids: string[], label: string, tooltip: string) {
+    super();
+    this.ids = ids;
+    this.label = label;
+    this.tooltip = tooltip;
+  }
+  eq(other: AiMarker): boolean {
+    return other.ids.join() === this.ids.join() && other.label === this.label && other.tooltip === this.tooltip;
+  }
+  toDOM(): Node {
+    const el = document.createElement('span');
+    el.className = 'cm-ai-marker';
+    el.dataset.aiIds = this.ids.join(' ');
+    el.title = this.tooltip;
+    el.textContent = this.label;
+    return el;
+  }
+}
+
+const aiField = StateField.define<{ marks: AiMark[]; deco: DecorationSet; gutter: RangeSet<GutterMarker> }>({
+  create: () => ({ marks: [], deco: Decoration.none, gutter: RangeSet.empty }),
+  update(value, tr) {
+    let marks = value.marks;
+    for (const e of tr.effects) if (e.is(setAiEffect)) marks = e.value;
+    if (marks === value.marks && !tr.docChanged) return value;
+    if (marks === value.marks) {
+      return { marks, deco: value.deco.map(tr.changes), gutter: value.gutter.map(tr.changes) };
+    }
+    const len = tr.state.doc.length;
+    const ranges = [];
+    const byLine = new Map<number, AiMark[]>();
+    for (const m of marks) {
+      const from = Math.max(0, Math.min(m.from, len));
+      const to = Math.max(from, Math.min(m.to, len));
+      if (to > from) {
+        ranges.push(Decoration.mark({
+          class: 'cm-ai-range',
+          attributes: { 'data-ai-id': m.id, 'data-ai-tip': m.tooltip, title: m.tooltip, style: `--c:${AI_COLOR}` },
+        }).range(from, to));
+      }
+      const linePos = tr.state.doc.lineAt(from).from;
+      byLine.set(linePos, [...(byLine.get(linePos) ?? []), m]);
+    }
+    const gutterMarks = [...byLine.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([pos, items]) => {
+        const label = items.length > 1 ? String(items.length) : String(items[0].number || 'AI');
+        const tip = items.map((m) => m.tooltip).join('\n\n');
+        return new AiMarker(items.map((m) => m.id), label, tip).range(pos);
+      });
+    return { marks, deco: Decoration.set(ranges, true), gutter: RangeSet.of(gutterMarks, true) };
+  },
+  provide: (f) => [
+    EditorView.decorations.from(f, (v) => v.deco),
+    gutter({ class: 'cm-ai-gutter', markers: (view) => view.state.field(f).gutter }),
+  ],
+});
 
 // ------------------------------------------------------------ provenance
 
@@ -229,6 +313,10 @@ export interface CodeEditorOptions {
   onComment?: (from: number, to: number, rect: DOMRect) => void;
   /** Open the given thread(s), shown next to `rect`. */
   onOpenThread?: (ids: string[], rect: DOMRect) => void;
+  /** Start a NeoSetzer AI annotation on the selection. */
+  onAiAnnotate?: (from: number, to: number, rect: DOMRect) => void;
+  /** Open a NeoSetzer AI annotation by id. */
+  onOpenAiAnnotation?: (id: string, rect: DOMRect) => void;
 }
 
 /** Wrap each selection in `cmd{…}`, or insert `cmd{}` with the caret inside. */
@@ -294,9 +382,15 @@ export class CodeEditor {
         flashField,
         authorsField,
         commentsField,
-        commentTooltip(() => this.startComment()),
+        aiField,
+        commentTooltip(() => this.startComment(), opts.onAiAnnotate ? () => this.startAiAnnotate() : undefined),
         EditorView.domEventHandlers({
           click: (e) => {
+            const aiRange = (e.target as HTMLElement).closest('.cm-ai-range') as HTMLElement | null;
+            if (aiRange && this.view.state.selection.main.empty) {
+              opts.onOpenAiAnnotation?.(aiRange.dataset.aiId!, aiRange.getBoundingClientRect());
+              return false;
+            }
             const range = (e.target as HTMLElement).closest('.cm-comment-range') as HTMLElement | null;
             if (range && this.view.state.selection.main.empty) {
               opts.onOpenThread?.([range.dataset.thread!], range.getBoundingClientRect());
@@ -317,6 +411,7 @@ export class CodeEditor {
           { key: 'Mod-Enter', preventDefault: true, run: () => { opts.onCompile(); return true; } },
           { key: 'Mod-Alt-ArrowRight', preventDefault: true, run: () => { opts.onSyncToPdf(); return true; } },
           { key: 'Mod-Alt-m', preventDefault: true, run: () => { this.startComment(); return true; } },
+          { key: 'Mod-Alt-a', preventDefault: true, run: () => { this.startAiAnnotate(); return true; } },
           ...closeBracketsKeymap,
           ...yUndoManagerKeymap,
           ...defaultKeymap,
@@ -341,14 +436,23 @@ export class CodeEditor {
     // Gutter markers sit outside the content DOM that CodeMirror's own
     // handlers cover, so listen on the whole editor.
     this.view.dom.addEventListener('mousedown', (e) => {
+      const aiMarker = (e.target as HTMLElement).closest('.cm-ai-marker') as HTMLElement | null;
+      if (aiMarker) {
+        e.preventDefault();
+        const first = aiMarker.dataset.aiIds!.split(' ')[0];
+        opts.onOpenAiAnnotation?.(first, aiMarker.getBoundingClientRect());
+        return;
+      }
       const marker = (e.target as HTMLElement).closest('.cm-comment-marker') as HTMLElement | null;
       if (!marker) return;
       e.preventDefault();
       opts.onOpenThread?.(marker.dataset.threads!.split(' '), marker.getBoundingClientRect());
     });
+    this.onAiAnnotate = opts.onAiAnnotate;
   }
 
   private readonly onComment?: (from: number, to: number, rect: DOMRect) => void;
+  private readonly onAiAnnotate?: (from: number, to: number, rect: DOMRect) => void;
 
   private startComment(): void {
     const sel = this.view.state.selection.main;
@@ -356,6 +460,14 @@ export class CodeEditor {
     const coords = this.view.coordsAtPos(sel.to) ?? this.view.coordsAtPos(sel.from);
     const rect = coords ? new DOMRect(coords.left, coords.top, 1, coords.bottom - coords.top) : this.view.dom.getBoundingClientRect();
     this.onComment(sel.from, sel.to, rect);
+  }
+
+  private startAiAnnotate(): void {
+    const sel = this.view.state.selection.main;
+    if (sel.empty || !this.onAiAnnotate) return;
+    const coords = this.view.coordsAtPos(sel.to) ?? this.view.coordsAtPos(sel.from);
+    const rect = coords ? new DOMRect(coords.left, coords.top, 1, coords.bottom - coords.top) : this.view.dom.getBoundingClientRect();
+    this.onAiAnnotate(sel.from, sel.to, rect);
   }
 
   setVim(on: boolean): void {
@@ -373,6 +485,10 @@ export class CodeEditor {
 
   setComments(marks: CommentMark[]): void {
     this.view.dispatch({ effects: setCommentsEffect.of(marks) });
+  }
+
+  setAiMarks(marks: AiMark[]): void {
+    this.view.dispatch({ effects: setAiEffect.of(marks) });
   }
 
   currentLine(): number {

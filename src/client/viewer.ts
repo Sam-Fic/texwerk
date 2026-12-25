@@ -20,7 +20,7 @@ const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
  * supports SyncTeX both ways.
  */
 
-export type Tab = 'pdf' | 'log' | 'comments' | 'chat' | 'file';
+export type Tab = 'pdf' | 'log' | 'comments' | 'ai' | 'chat' | 'file';
 
 interface TextRun {
   str: string;
@@ -49,6 +49,9 @@ export interface PdfPin {
   height: number;
   color: string;
   title: string;
+  /** 'ai' renders a numbered amber NeoSetzer AI-annotation badge. */
+  kind?: 'ai';
+  label?: string;
 }
 
 /** Where a quote is printed: its first line's box, in PDF points from the page's top-left. */
@@ -371,18 +374,19 @@ class PdfView {
       if (!p) continue;
       const s = this.scale;
       const open = (e: Event, anchor: HTMLElement) => { e.stopPropagation(); this.onPinClick?.(pin.id, anchor.getBoundingClientRect()); };
+      const isAi = pin.kind === 'ai';
       const mark = h('div', {
-        class: 'pdf-comment-mark', title: pin.title, 'data-thread': pin.id,
+        class: isAi ? 'pdf-comment-mark pdf-ai-mark' : 'pdf-comment-mark', title: pin.title, 'data-thread': pin.id,
         style: `left:${pin.x * s}px;top:${pin.y * s}px;width:${pin.width * s}px;height:${pin.height * s}px;--c:${pin.color}`,
       });
       // Several comments on one line sit side by side in the margin.
-      const row = `${pin.page}:${Math.round(pin.y / 6)}`;
+      const row = `${isAi ? 'ai' : 'c'}:${pin.page}:${Math.round(pin.y / 6)}`;
       const n = stacked.get(row) ?? 0;
       stacked.set(row, n + 1);
       const bubble = h('button', {
-        class: 'pdf-pin', title: pin.title, 'data-thread': pin.id,
-        style: `right:${5 + n * 17}px;top:${pin.y * s + Math.max(0, (pin.height * s - 12) / 2)}px;--c:${pin.color}`,
-      });
+        class: isAi ? 'pdf-pin pdf-ai-pin' : 'pdf-pin', title: pin.title, 'data-thread': pin.id,
+        style: `right:${5 + n * (isAi ? 24 : 17)}px;top:${pin.y * s + Math.max(0, (pin.height * s - 12) / 2)}px;--c:${pin.color}`,
+      }, isAi ? (pin.label ?? '') : '');
       mark.addEventListener('click', (e) => open(e, mark));
       bubble.addEventListener('click', (e) => open(e, bubble));
       for (const el of [mark, bubble]) {
@@ -652,6 +656,8 @@ export class Viewer {
   private have: PdfBytes | null = null;
   private commentsPanel: HTMLElement | null = null;
   private commentCount = 0;
+  private aiPanel: HTMLElement | null = null;
+  private aiCount = 0;
   private chatPanel: HTMLElement | null = null;
   private chatUnread = 0;
   private chatMentioned = false;
@@ -746,7 +752,7 @@ export class Viewer {
 
   /** Where each thread's pin is, for the annotated PDF download. */
   pinPositions(): Record<string, { page: number; x: number; y: number; width: number; height: number }> {
-    return Object.fromEntries(this.pinsNow.map((p) => [p.id, { page: p.page, x: p.x, y: p.y, width: p.width, height: p.height }]));
+    return Object.fromEntries(this.pinsNow.filter((p) => p.kind !== 'ai').map((p) => [p.id, { page: p.page, x: p.x, y: p.y, width: p.width, height: p.height }]));
   }
 
   locate(page: number, top: number, bottom: number, quote: string, fallbackX?: number): Promise<TextSpot | null> {
@@ -761,6 +767,14 @@ export class Viewer {
     this.commentsPanel = panel;
     if (openCount !== this.commentCount) {
       this.commentCount = openCount;
+      this.renderTabs();
+    }
+  }
+
+  setAiPanel(panel: HTMLElement, pendingCount: number): void {
+    this.aiPanel = panel;
+    if (pendingCount !== this.aiCount) {
+      this.aiCount = pendingCount;
       this.renderTabs();
     }
   }
@@ -833,6 +847,7 @@ export class Viewer {
         errors ? h('span', { class: 'count err' }, String(errors)) : null,
         !errors && warnings ? h('span', { class: 'count warn' }, String(warnings)) : null),
       tab('comments', 'Comments', this.commentCount ? h('span', { class: 'count' }, String(this.commentCount)) : null),
+      tab('ai', 'AI', this.aiCount ? h('span', { class: 'count warn' }, String(this.aiCount)) : null),
       tab('chat', 'Chat', this.chatUnread ? h('span', { class: `count${this.chatMentioned ? ' mention' : ''}`, title: this.chatMentioned ? 'Unread, and you were mentioned' : 'Unread messages' }, String(this.chatUnread)) : null),
     ];
     if (this.file) {
@@ -878,6 +893,8 @@ export class Viewer {
       content.push(this.logView);
     } else if (this.tab === 'comments' && this.commentsPanel) {
       content.push(this.commentsPanel);
+    } else if (this.tab === 'ai' && this.aiPanel) {
+      content.push(this.aiPanel);
     } else if (this.tab === 'chat' && this.chatPanel) {
       content.push(this.chatPanel);
     } else if (this.file) {

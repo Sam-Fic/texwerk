@@ -334,6 +334,32 @@ code { color: var(--cyan); }
 .cm-tooltip.cm-comment-tip-host, .cm-comment-tip { background: transparent !important; border: 0 !important; }
 .cm-comment-tip button { padding: 2px 8px; border-color: var(--yellow); background: var(--panel); color: var(--yellow); font-size: 11px; box-shadow: 0 4px 14px rgb(0 0 0 / 50%); }
 .cm-comment-tip button:hover { background: var(--panel-2) !important; border-color: var(--yellow) !important; }
+.cm-tip-group { display: flex; gap: 4px; background: transparent !important; }
+.cm-comment-tip .cm-ai-tip-btn { border-color: #e5a50a; color: #e5a50a; }
+
+/* NeoSetzer AI annotations: amber source highlight + numbered gutter/PDF badges. */
+.cm-ai-gutter { width: 22px; }
+.cm-ai-gutter .cm-gutterElement { display: flex; align-items: flex-start; justify-content: center; padding: 0 !important; }
+.cm-ai-marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 13px;
+  margin-top: 4px;
+  padding: 0 2px;
+  border-radius: 3px;
+  background: #e5a50a;
+  color: #1c1b19;
+  font: 700 8.5px/1 var(--mono);
+  cursor: pointer;
+}
+.cm-ai-marker:hover { filter: brightness(1.12); outline: 1px solid var(--text); }
+.cm-ai-range {
+  background: color-mix(in srgb, #e5a50a 22%, transparent);
+  border-bottom: 2px solid color-mix(in srgb, #e5a50a 75%, transparent);
+  cursor: pointer;
+}
 
 .comment-popover {
   position: fixed;
@@ -408,6 +434,54 @@ code { color: var(--cyan); }
 }
 .pdf-pin:hover, .pdf-pin.hot { transform: scale(1.25); background: var(--c) !important; border-color: #000 !important; }
 .pdf-comment-mark.hot { background: color-mix(in srgb, var(--c) 55%, transparent); outline: 1px solid var(--c); }
+
+.pdf-ai-pin {
+  width: auto;
+  min-width: 16px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 3px;
+  color: #1c1b19;
+  font: 700 9px/12px var(--mono);
+  text-align: center;
+}
+.ai-head { flex-wrap: wrap; }
+.ai-badge {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, #e5a50a 24%, transparent);
+  color: #e5a50a;
+  font: 700 10px/1.4 var(--mono);
+}
+.ai-preset-label {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+  font-size: 10.5px;
+}
+.ai-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ai-card-actions button { font-size: 11px; padding: 2px 6px; }
+.ai-card-actions .primary { font-size: 11px; padding: 3px 9px; }
+.ai-meta { color: var(--dim); font-size: 10px; }
+.ai-card.ai-sent { opacity: 0.62; }
+.ai-card.ai-sent:hover { opacity: 0.9; }
+.ai-comment { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-comment.muted, .ai-banner.muted { color: var(--dim); font-style: italic; }
+.ai-banner { margin: 6px 10px 0; padding: 6px 8px; border: 1px solid var(--line); border-left: 3px solid #e5a50a; background: var(--panel); font-size: 11px; line-height: 1.4; }
+.ai-preset-select {
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+}
+.ai-bar { flex-wrap: wrap; gap: 6px; }
+.ai-bar .ai-filter { max-width: 110px; }
+.ai-bar .ai-send-all { font-size: 11px; padding: 3px 8px; }
 
 /* ---------------------------------------------------------------- viewer */
 

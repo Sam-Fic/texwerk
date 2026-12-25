@@ -22,6 +22,7 @@ import { itemPath, listTrash, moveToTrash, restoreFromTrash, ROOT_TRASH, validTr
 import { Project, type Conn } from './project.ts';
 import { readZip, writeZip } from './zip.ts';
 import { allThreads, commentsMarkdown, sortThreads } from '../shared/comments.ts';
+import { aiAgentEnabled, aiPresets, allAiAnnotations } from '../shared/aiAnnotations.ts';
 import { messagesSince, parseRef, type ChatRef } from '../shared/chat.ts';
 import { annotatePdf, pdfPosition } from './pdfComments.ts';
 import { pdfDelta, pdfSnapshot } from './pdfStore.ts';
@@ -892,7 +893,7 @@ export async function startServer(options: ServerOptions) {
     const role = await requireRole(identity, projectParam ?? '', 'view');
     const project = await getProject(projectParam);
     // Commenting is open to viewers, like "commenter" in Google Docs.
-    const reads = method === 'GET' || ['/api/compile', '/api/timing', '/api/synctex/edit', '/api/synctex/view', '/api/synctex/lines', '/api/comments', '/api/chat'].includes(path);
+    const reads = method === 'GET' || ['/api/compile', '/api/timing', '/api/synctex/edit', '/api/synctex/view', '/api/synctex/lines', '/api/comments', '/api/chat', '/api/ai-annotations'].includes(path);
     if (!reads && role === 'view') throw new HttpError(403, 'you have view-only access to this project');
     const bodyPath = (p: unknown) => {
       const clean = cleanPath(String(p ?? ''));
@@ -1047,6 +1048,67 @@ export async function startServer(options: ServerOptions) {
         throw new HttpError(400, (err as Error).message);
       }
       return json(response, 200, { ok: true });
+    }
+
+    if (path === '/api/ai-annotations') {
+      if (method === 'GET') {
+        return json(response, 200, {
+          annotations: allAiAnnotations(project.doc),
+          presets: aiPresets(project.doc),
+          aiEnabled: aiAgentEnabled(project.doc),
+        });
+      }
+      if (method === 'POST') {
+        const body = await readJson<{
+          op: string; id?: string; ids?: unknown; path?: string;
+          from?: number; to?: number; comment?: string; text?: string;
+          preset?: string | null; sent?: boolean;
+        }>(request);
+        // AI annotations are shared drafts: anyone with access may draft, edit
+        // or delete them; only edit-capable members may dispatch them to the
+        // host machine's AI agent.
+        if ((body.op === 'send' || body.op === 'send_all') && role === 'view') {
+          throw new HttpError(403, 'you have view-only access to this project');
+        }
+        try {
+          if (body.op === 'create') {
+            if (typeof body.from !== 'number' || typeof body.to !== 'number') throw new Error('say which text: from/to');
+            const file = bodyPath(body.path);
+            const comment = String(body.comment ?? body.text ?? '').slice(0, 20_000);
+            const preset = typeof body.preset === 'string' && body.preset ? body.preset.slice(0, 200) : null;
+            if (!comment.trim() && !preset) throw new Error('an AI annotation needs an instruction or a preset');
+            const id = project.createAiAnnotation(file, body.from, body.to, comment, preset, who, identity.login);
+            return json(response, 200, { id });
+          }
+          if (body.op === 'update') {
+            project.updateAiAnnotation(String(body.id ?? ''), {
+              ...(body.comment !== undefined ? { comment: String(body.comment) } : {}),
+              ...(body.preset !== undefined ? { preset: body.preset ? String(body.preset) : null } : {}),
+              ...(body.sent !== undefined ? { sent: Boolean(body.sent) } : {}),
+            });
+            return json(response, 200, { ok: true });
+          }
+          if (body.op === 'delete') {
+            project.deleteAiAnnotation(String(body.id ?? ''));
+            return json(response, 200, { ok: true });
+          }
+          if (body.op === 'send') {
+            const ids = (Array.isArray(body.ids) ? body.ids.map(String)
+              : body.id !== undefined ? [String(body.id)] : []).filter(Boolean).slice(0, 200);
+            if (!ids.length) throw new Error('no AI annotation ids given');
+            project.requestAiSend('send', ids, who);
+            return json(response, 200, { ok: true });
+          }
+          if (body.op === 'send_all') {
+            project.requestAiSend('send_all', [], who);
+            return json(response, 200, { ok: true });
+          }
+          throw new Error('unknown op');
+        } catch (err) {
+          if (err instanceof HttpError) throw err;
+          throw new HttpError(400, (err as Error).message);
+        }
+      }
     }
 
     if (path === '/api/chat' && method === 'GET') {
