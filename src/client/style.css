@@ -198,6 +198,16 @@ code { color: var(--cyan); }
 }
 .splitter { background: var(--line); cursor: col-resize; }
 .splitter:hover, .splitter.dragging { background: var(--accent); }
+/* Collapsed Files sidebar: zero-width tracks keep auto-placement stable for
+   editor/viewer columns; visibility (not display:none) keeps item indices. */
+.body.tree-collapsed { grid-template-columns: 0 0 minmax(200px, 1fr) 4px var(--viewer-w, 45%); }
+.body.tree-collapsed > .tree-pane,
+.body.tree-collapsed > .splitter:not(.right) {
+  visibility: hidden;
+  overflow: hidden;
+  pointer-events: none;
+}
+.body.tree-collapsed > .history { grid-column: 1 / 6; }
 
 .pane { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg); }
 .pane-head {
@@ -886,6 +896,10 @@ button.busy { opacity: .75; cursor: progress; }
 @media (max-width: 900px) {
   .pane-toggle { display: inline-block; }
   .toolbar > button:not(.pane-toggle):not(.primary), .toolbar .presence { display: none; }
+  /* Narrow layout has no tree column (and Ctrl+B cannot apply to a flex row). */
+  .body.tree-collapsed { grid-template-columns: none; }
+  .body.tree-collapsed > .tree-pane,
+  .body.tree-collapsed > .splitter:not(.right) { visibility: visible; pointer-events: auto; }
   /* One pane at a time: a flex row, so hidden panes leave no empty columns. */
   .body { display: flex; }
   .body > .pane, .body > .history { flex: 1; min-width: 0; }

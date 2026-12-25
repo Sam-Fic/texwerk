@@ -68,6 +68,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   const agentBtn = h('button', { title: 'Mirror this project to your computer for your editor or agent' }, 'Agent…');
   const downloadBtn = h('button', { title: 'Download' }, 'Download ▾');
   const shareBtn = h('button', { title: 'Who can open and edit this project' }, 'Share…');
+  const treeToggle = h('button', { class: 'tree-toggle', title: 'Hide Files sidebar (Ctrl+B)', 'aria-pressed': 'true' }, 'Files');
   // Narrow windows show one of editor and viewer at a time.
   const paneToggle = h('button', { class: 'pane-toggle', title: 'Switch between the editor and the PDF' }, 'PDF');
   paneToggle.addEventListener('click', () => {
@@ -78,6 +79,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   const titleEl = h('span', { class: 'title', title: project }, projectName);
   const toolbar = h('div', { class: 'toolbar' },
     brand,
+    treeToggle,
     h('span', { class: 'sep' }),
     titleEl,
     roBadge,
@@ -169,7 +171,9 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     setStatus,
     getMainFile: () => settings.mainFile,
     setMainFile: (path) => void saveSettings({ mainFile: path }),
+    onToggleCollapsed: () => setTreeCollapsed(body, treeToggle, !body.classList.contains('tree-collapsed')),
   });
+  treeToggle.addEventListener('click', () => setTreeCollapsed(body, treeToggle, !body.classList.contains('tree-collapsed')));
   const viewer = new Viewer({
     project: () => project,
     onJumpToSource: (file, line) => openFile(file, line),
@@ -399,6 +403,8 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   const shell = h('div', { class: 'shell' }, toolbar, h('div'), body, statusbar);
   app.replaceChildren(shell);
   restoreLayout(body);
+  treeToggle.setAttribute('aria-pressed', String(!body.classList.contains('tree-collapsed')));
+  if (body.classList.contains('tree-collapsed')) treeToggle.title = 'Show Files sidebar (Ctrl+B)';
   bindSplitter(leftSplit, body, 'left');
   bindSplitter(rightSplit, body, 'right');
 
@@ -1162,6 +1168,10 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   // ------------------------------------------------------------ keys
   window.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'Enter')) { e.preventDefault(); void runCompile(); }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
+      e.preventDefault();
+      setTreeCollapsed(body, treeToggle, !body.classList.contains('tree-collapsed'));
+    }
     // Ctrl+F searches the pane last clicked in: the PDF, or the file being
     // edited (inside the editor, its own search handles the key first). The
     // browser's find sees neither: the PDF is drawn, and the editor only
@@ -1182,12 +1192,28 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
 
 // ------------------------------------------------------------ layout
 
+interface SavedLayout { tree?: number; viewer?: number; treeCollapsed?: boolean }
+
+function readSavedLayout(): SavedLayout {
+  try { return JSON.parse(localStorage.getItem('texwerk-layout') ?? '{}') as SavedLayout; } catch { return {}; }
+}
+
+function writeSavedLayout(saved: SavedLayout): void {
+  try { localStorage.setItem('texwerk-layout', JSON.stringify(saved)); } catch { /* ignore */ }
+}
+
 function restoreLayout(body: HTMLElement): void {
-  try {
-    const saved = JSON.parse(localStorage.getItem('texwerk-layout') ?? '{}') as { tree?: number; viewer?: number };
-    if (saved.tree) body.style.setProperty('--tree-w', `${saved.tree}px`);
-    if (saved.viewer) body.style.setProperty('--viewer-w', `${saved.viewer}px`);
-  } catch { /* defaults */ }
+  const saved = readSavedLayout();
+  if (saved.tree) body.style.setProperty('--tree-w', `${saved.tree}px`);
+  if (saved.viewer) body.style.setProperty('--viewer-w', `${saved.viewer}px`);
+  body.classList.toggle('tree-collapsed', Boolean(saved.treeCollapsed));
+}
+
+function setTreeCollapsed(body: HTMLElement, toggleBtn: HTMLElement, on: boolean): void {
+  body.classList.toggle('tree-collapsed', on);
+  toggleBtn.setAttribute('aria-pressed', String(!on));
+  toggleBtn.title = on ? 'Show Files sidebar (Ctrl+B)' : 'Hide Files sidebar (Ctrl+B)';
+  writeSavedLayout({ ...readSavedLayout(), treeCollapsed: on });
 }
 
 function bindSplitter(handle: HTMLElement, body: HTMLElement, side: 'left' | 'right'): void {
@@ -1209,12 +1235,11 @@ function bindSplitter(handle: HTMLElement, body: HTMLElement, side: 'left' | 'ri
       handle.classList.remove('dragging');
       handle.removeEventListener('pointermove', move);
       handle.removeEventListener('pointerup', up);
-      try {
-        localStorage.setItem('texwerk-layout', JSON.stringify({
-          tree: parseInt(body.style.getPropertyValue('--tree-w')) || undefined,
-          viewer: parseInt(body.style.getPropertyValue('--viewer-w')) || undefined,
-        }));
-      } catch { /* ignore */ }
+      writeSavedLayout({
+        ...readSavedLayout(),
+        tree: parseInt(body.style.getPropertyValue('--tree-w')) || undefined,
+        viewer: parseInt(body.style.getPropertyValue('--viewer-w')) || undefined,
+      });
     };
     handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', up);

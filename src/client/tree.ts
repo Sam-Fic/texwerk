@@ -19,6 +19,7 @@ export interface TreeOptions {
   setStatus: (text: string | null) => void;
   getMainFile: () => string;
   setMainFile: (path: string) => void;
+  onToggleCollapsed?: () => void;
 }
 
 interface TrashItem { id: string; kind: string; path: string; deletedAt: string; deletedBy: string }
@@ -63,7 +64,13 @@ export class FileTree {
       h('button', { class: 'ghost icon', title: 'New folder', onclick: () => void this.newFolder('') }, '+dir'),
       h('button', { class: 'ghost icon', title: 'Upload files', onclick: () => this.pickUpload('') }, '↑'));
     const trashBtn = h('button', { class: 'ghost icon', title: 'Trash: deleted files and folders', onclick: () => void this.showTrash() }, 'trash');
-    const head = h('div', { class: 'pane-head' }, h('span', { class: 'label' }, 'Files'), h('span', { class: 'spacer' }), ...this.headButtons, trashBtn);
+    const collapseBtn = h('button', {
+      class: 'ghost icon tree-collapse-btn',
+      title: 'Hide Files sidebar (Ctrl+B)',
+      'aria-label': 'Hide Files sidebar',
+      onclick: () => opts.onToggleCollapsed?.(),
+    }, '«');
+    const head = h('div', { class: 'pane-head' }, h('span', { class: 'label' }, 'Files'), h('span', { class: 'spacer' }), ...this.headButtons, trashBtn, collapseBtn);
     this.hint = h('div', { class: 'tree-hint' }, 'Drop files or folders here to upload.');
     this.root.append(head, this.list, this.hint);
     for (const map of [opts.texts, opts.bins, opts.dirs]) map.observe(() => this.queueRender());
