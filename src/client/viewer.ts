@@ -194,6 +194,8 @@ export interface ViewerOptions {
 class PdfView {
   readonly scroll = h('div', { class: 'pdf-scroll' });
   private readonly pagesEl = h('div', { class: 'pdf-pages' });
+  /** A two-finger pinch is moving the pages transform; nothing renders meanwhile. */
+  private pinching = false;
   private doc: PDFDocumentProxy | null = null;
   private task: PDFDocumentLoadingTask | null = null;
   private pages: Array<{ el: HTMLDivElement; page: PDFPageProxy; rendered: number; drawn?: boolean; figures?: FigureBox[]; width: number; height: number; text?: boolean }> = [];
@@ -429,45 +431,138 @@ class PdfView {
       this.zoom(e.deltaY < 0 ? 1.1 : 1 / 1.1);
     }, { passive: false });
     // Two-finger pinch zoom on touchscreens (one finger still scrolls the page).
+    // While the fingers move, only a GPU transform of the pages changes — no
+    // layout, pins or PDF.js rendering per frame — and the final scale is
+    // committed once they lift, like zooming a photo in the system gallery.
+    type Pinch = {
+      startDist: number;
+      startScale: number;
+      target: number;
+      wasFit: boolean;
+      /** The content point under the fingers at start, in start-layout content px. */
+      focalX: number;
+      focalY: number;
+      /** Which page that point is on, and where inside it (0..1). */
+      pageIndex: number;
+      fracX: number;
+      fracY: number;
+      scrollLeft: number;
+      scrollTop: number;
+      rect: DOMRect;
+      /** The latest midpoint, relative to the scroll viewport. */
+      sx: number;
+      sy: number;
+    };
     const touches = new Map<number, { x: number; y: number }>();
-    let pinchStart = 0;
-    let pinchScale = 1;
-    const dist = (): number => {
-      const [a, b] = [...touches.values()];
-      return Math.hypot(a.x - b.x, a.y - b.y);
+    let pinch: Pinch | null = null;
+    const points = (): Array<{ x: number; y: number }> => [...touches.values()];
+    const startPinch = () => {
+      const [a, b] = points();
+      const rect = this.scroll.getBoundingClientRect();
+      const sx = (a.x + b.x) / 2 - rect.left;
+      const sy = (a.y + b.y) / 2 - rect.top;
+      const scrollLeft = this.scroll.scrollLeft;
+      const scrollTop = this.scroll.scrollTop;
+      const focalX = scrollLeft + sx;
+      const focalY = scrollTop + sy;
+      // The page under the fingers, or the nearest one when they sit in a gap.
+      let pageIndex = 0;
+      let fracX = 0.5;
+      let fracY = 0.5;
+      let best = Infinity;
+      this.pages.forEach((p, i) => {
+        const r = p.el.getBoundingClientRect();
+        const left = r.left - rect.left + scrollLeft;
+        const top = r.top - rect.top + scrollTop;
+        const dx = focalX < left ? left - focalX : focalX > left + r.width ? focalX - left - r.width : 0;
+        const dy = focalY < top ? top - focalY : focalY > top + r.height ? focalY - top - r.height : 0;
+        const d = dx * dx + dy * dy;
+        if (d >= best) return;
+        best = d;
+        pageIndex = i;
+        fracX = Math.max(0, Math.min(1, (focalX - left) / Math.max(1, r.width)));
+        fracY = Math.max(0, Math.min(1, (focalY - top) / Math.max(1, r.height)));
+      });
+      pinch = {
+        startDist: Math.max(10, Math.hypot(a.x - b.x, a.y - b.y)),
+        startScale: this.scale,
+        target: this.scale,
+        wasFit: this.fitWidth,
+        focalX, focalY, pageIndex, fracX, fracY,
+        scrollLeft, scrollTop, rect, sx, sy,
+      };
+      this.pinching = true;
+      this.cancelRenders();
+      for (const p of this.pages) p.rendered = 0;
+      this.pagesEl.classList.add('pinching');
+      this.scroll.classList.add('pinching');
+      for (const id of touches.keys()) {
+        try { this.scroll.setPointerCapture(id); } catch { /* detached */ }
+      }
+    };
+    const movePinch = () => {
+      if (!pinch) return;
+      const [a, b] = points();
+      const dist = Math.max(10, Math.hypot(a.x - b.x, a.y - b.y));
+      const target = Math.max(0.2, Math.min(5, pinch.startScale * (dist / pinch.startDist)));
+      const s = target / pinch.startScale;
+      const sx = (a.x + b.x) / 2 - pinch.rect.left;
+      const sy = (a.y + b.y) / 2 - pinch.rect.top;
+      // Keep the point that was under the fingers under them while they move.
+      const tx = sx + pinch.scrollLeft - s * pinch.focalX;
+      const ty = sy + pinch.scrollTop - s * pinch.focalY;
+      pinch.target = target;
+      pinch.sx = sx;
+      pinch.sy = sy;
+      this.pagesEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${s})`;
+    };
+    const endPinch = () => {
+      if (!pinch) return;
+      const g = pinch;
+      pinch = null;
+      this.pinching = false;
+      this.pagesEl.classList.remove('pinching');
+      this.scroll.classList.remove('pinching');
+      this.pagesEl.style.transform = '';
+      const zoomed = Math.abs(g.target - g.startScale) >= 1e-3;
+      this.fitWidth = zoomed ? false : g.wasFit;
+      if (zoomed) {
+        this.scale = g.target;
+        this.layout();
+        this.drawPins();
+      }
+      // Put the content that was under the fingers back under them.
+      const page = this.pages[g.pageIndex];
+      if (page) {
+        const r = page.el.getBoundingClientRect();
+        const view = this.scroll.getBoundingClientRect();
+        this.scroll.scrollLeft = g.scrollLeft + (r.left - view.left) + g.fracX * r.width - g.sx;
+        this.scroll.scrollTop = g.scrollTop + (r.top - view.top) + g.fracY * r.height - g.sy;
+      }
+      this.renderVisible();
+      this.onZoom?.();
     };
     this.scroll.addEventListener('pointerdown', (e) => {
       if (e.pointerType !== 'touch') return;
+      if (pinch && touches.size >= 2) return;
       touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (touches.size === 2) {
-        pinchStart = Math.max(10, dist());
-        pinchScale = this.scale;
-        this.fitWidth = false;
-        try { this.scroll.setPointerCapture(e.pointerId); } catch { /* detached */ }
-      }
+      if (touches.size === 2 && !pinch) startPinch();
     });
     this.scroll.addEventListener('pointermove', (e) => {
       if (!touches.has(e.pointerId)) return;
       touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (touches.size !== 2 || pinchStart <= 0) return;
-      e.preventDefault();
-      const rect = this.scroll.getBoundingClientRect();
-      const [a, b] = [...touches.values()];
-      const cx = (a.x + b.x) / 2 - rect.left;
-      const cy = (a.y + b.y) / 2 - rect.top;
-      const rx = (this.scroll.scrollLeft + cx) / Math.max(1, this.scroll.scrollWidth);
-      const ry = (this.scroll.scrollTop + cy) / Math.max(1, this.scroll.scrollHeight);
-      const target = Math.max(0.2, Math.min(5, pinchScale * (dist() / pinchStart)));
-      this.zoom(target / this.scale);
-      this.scroll.scrollLeft = rx * this.scroll.scrollWidth - cx;
-      this.scroll.scrollTop = ry * this.scroll.scrollHeight - cy;
+      if (pinch && touches.size >= 2) movePinch();
     });
     const endTouch = (e: PointerEvent) => {
-      touches.delete(e.pointerId);
-      if (touches.size < 2) pinchStart = 0;
+      if (!touches.delete(e.pointerId)) return;
+      if (pinch && touches.size < 2) endPinch();
     };
     this.scroll.addEventListener('pointerup', endTouch);
     this.scroll.addEventListener('pointercancel', endTouch);
+    // The browser would otherwise scroll the page while two fingers pinch.
+    this.scroll.addEventListener('touchmove', (e) => {
+      if (pinch) e.preventDefault();
+    }, { passive: false });
   }
 
   /** Show the PDF (its bytes, or a URL); false if it could not be loaded or a newer load replaced it. */
@@ -511,6 +606,7 @@ class PdfView {
     this.doc = doc;
     this.task = task;
     this.textCache.clear();
+    this.cancelRenders();
     this.pages = pages;
     if (this.fitWidth) this.scale = this.fitScale();
     this.layout();
@@ -533,6 +629,7 @@ class PdfView {
 
   clear(): void {
     this.loadToken++;
+    this.cancelRenders();
     void this.task?.destroy();
     this.task = null;
     this.doc = null;
@@ -567,12 +664,7 @@ class PdfView {
     this.layout();
     this.scroll.scrollTop = anchor * this.scroll.scrollHeight - this.scroll.clientHeight / 2;
     this.drawPins();
-    for (const p of this.pages) p.rendered = 0;
-    for (const p of this.pages) {
-      const r = p.el.getBoundingClientRect();
-      const view = this.scroll.getBoundingClientRect();
-      if (r.bottom > view.top - 600 && r.top < view.bottom + 600) void this.renderPage(Number(p.el.dataset.index));
-    }
+    this.renderVisible();
     this.onZoom?.();
     return true;
   }
@@ -591,12 +683,32 @@ class PdfView {
 
   /** Pages draw one at a time, so each one's time is its own (and the first visible comes first). */
   private drawing: Promise<void> = Promise.resolve();
+  /** PDF.js render tasks in flight, so a new zoom cancels them instead of queuing work. */
+  private tasks = new Map<number, { cancel(): void }>();
+
+  /** Cancels page draws in flight; the canvases already shown stay until replaced. */
+  private cancelRenders(): void {
+    for (const task of this.tasks.values()) task.cancel();
+    this.tasks.clear();
+  }
+
+  /** Redraws the pages near the view at the current scale. */
+  private renderVisible(): void {
+    this.cancelRenders();
+    for (const p of this.pages) p.rendered = 0;
+    const view = this.scroll.getBoundingClientRect();
+    for (const p of this.pages) {
+      const r = p.el.getBoundingClientRect();
+      if (r.bottom > view.top - 600 && r.top < view.bottom + 600) void this.renderPage(Number(p.el.dataset.index));
+    }
+  }
 
   private renderPage(index: number): Promise<void> {
     const p = this.pages[index];
-    if (!p) return Promise.resolve();
+    if (!p || this.pinching) return Promise.resolve();
     const scale = this.scale * (window.devicePixelRatio || 1);
     if (p.rendered === scale) return Promise.resolve();
+    this.tasks.get(index)?.cancel();
     p.rendered = scale;
     const turn = this.drawing.then(() => this.drawPage(p, index, scale));
     this.drawing = turn.catch(() => {});
@@ -605,20 +717,23 @@ class PdfView {
 
   private async drawPage(p: (typeof this.pages)[number], index: number, scale: number): Promise<void> {
     // Zoomed again, or a newer PDF arrived, while this one waited its turn.
-    if (p.rendered !== scale || !this.pages.includes(p)) return;
+    if (p.rendered !== scale || !this.pages.includes(p) || this.pinching) return;
     const viewport = p.page.getViewport({ scale });
     const canvas = h('canvas') as HTMLCanvasElement;
     canvas.width = Math.floor(viewport.width);
     canvas.height = Math.floor(viewport.height);
     const first = !p.drawn;
     const started = performance.now();
+    let task: ReturnType<PDFPageProxy['render']> | null = null;
     try {
-      const task = p.page.render({ canvas, viewport });
-      await task.promise;
+      const running = p.page.render({ canvas, viewport });
+      task = running;
+      this.tasks.set(index, running);
+      await running.promise;
       if (first) {
         p.drawn = true;
         // PDF.js does not publish the operator list a render ran; it is there all the same.
-        const list = (task as unknown as { _internalRenderTask?: { operatorList?: { fnArray?: number[]; argsArray?: unknown[][] } } })._internalRenderTask?.operatorList;
+        const list = (running as unknown as { _internalRenderTask?: { operatorList?: { fnArray?: number[]; argsArray?: unknown[][] } } })._internalRenderTask?.operatorList;
         const ops = list?.fnArray?.length ?? 0;
         // Figures, in PDF points from the page's top-left like the clicks.
         const vp = p.page.getViewport({ scale: 1 });
@@ -630,8 +745,10 @@ class PdfView {
         this.onPageDrawn?.(index + 1, performance.now() - started, ops);
       }
     } catch {
-      p.rendered = 0;
+      if (p.rendered === scale) p.rendered = 0;
       return;
+    } finally {
+      if (task && this.tasks.get(index) === task) this.tasks.delete(index);
     }
     if (p.rendered !== scale) return;
     p.el.querySelector('canvas')?.remove();
