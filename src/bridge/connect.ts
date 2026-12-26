@@ -4,10 +4,11 @@ import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'no
 import { dirname, join, resolve } from 'node:path';
 import * as Y from 'yjs';
 import { Awareness } from 'y-protocols/awareness';
-import { cleanPath, colorFor, isBuildArtifact, isEditorTempFile, isTextFile } from '../shared/files.ts';
+import { TW_SCRIPT } from './twScript.ts';
+import { cleanPath, colorFor, isBuildArtifact, isEditorTempFile, isTextFile, projectFolderName } from '../shared/files.ts';
 import { isMassDeletion } from '../shared/deletionGuard.ts';
 import { Provider } from '../shared/provider.ts';
-import { BRIDGE_HEADER, type BinInfo, type CompileSummary, type ServerEvent } from '../shared/protocol.ts';
+import { BRIDGE_HEADER, type BinInfo, type CompileSummary, type HostControlInfo, type ServerEvent } from '../shared/protocol.ts';
 import { applyEditsToYText, editsBetween } from '../shared/textDiff.ts';
 import { watchTree } from '../shared/watchTree.ts';
 import { allThreads, commentsMarkdown } from '../shared/comments.ts';
@@ -94,7 +95,9 @@ if (!projectParam) usage();
 let project: string = projectParam;
 const typedName = session.searchParams.get('name');
 const origin = session.origin;
-const root = resolve(folderArg ?? project.replace(/[^\w.-]+/g, '-'));
+const root = resolve(folderArg ?? projectFolderName(project));
+/** Set from hello / host_control events: present when NeoSetzer hosts compilation. */
+let hostControl: HostControlInfo | null = null;
 
 const query = (extra: Record<string, string> = {}) => {
   const q = new URLSearchParams({ project, ...extra });
@@ -742,7 +745,12 @@ asks, answer with \`tw say\`, wait again. Your messages show as "${me} · agent"
 
 ## Compiling
 
-The server compiles the project (latexmk). To compile and see the result:
+${compilingGuide()}
+`;
+
+function compilingGuide(): string {
+  if (!hostControl?.externalCompile) {
+    return `The server compiles the project (latexmk). To compile and see the result:
 
     node .texwerk/tw compile      # compile now; prints errors and warnings
     node .texwerk/tw log          # the full log of the last compile
@@ -751,126 +759,29 @@ The server compiles the project (latexmk). To compile and see the result:
 After every compile (yours or anyone's) the PDF is written to
 \`.texwerk/output.pdf\` and the log to \`.texwerk/output.log\`.
 Don't run latexmk in this folder yourself unless you need to; the server's
-compile is what everyone sees.
-`;
+compile is what everyone sees.`;
+  }
+  const label = hostControl.compilerLabel || 'NeoSetzer';
+  const policy = hostControl.webCompile;
+  const policyLine = policy === 'deny'
+    ? 'Web compile requests are currently **disabled** by the host (`deny`): `node .texwerk/tw compile` refuses and exits non-zero. Only the host user can compile; after they build, the new PDF arrives here automatically.'
+    : policy === 'ask'
+      ? 'Compile requests need the host user\'s approval (`ask`): `node .texwerk/tw compile` sends a request and **waits** until the host approves and finishes building (default timeout 180s; `--timeout <seconds>` overrides it). If the host dismisses or ignores the request it exits non-zero on timeout — check `tw status`.'
+      : 'Web compile requests compile automatically (`auto`): `node .texwerk/tw compile` sends a request and **waits** for the host build to finish.';
+  return `Compilation runs on the host through **${label}** (the host's TeX engine), not by running latexmk in this folder.
+${policyLine}
+
+    node .texwerk/tw compile      # request a host compile, wait for it, print errors/warnings
+    node .texwerk/tw log          # the full log of the last host compile
+    node .texwerk/tw status       # main file, last result
+
+After every compile (yours or anyone's) the PDF is written to
+\`.texwerk/output.pdf\` and the log to \`.texwerk/output.log\`.
+Don't run latexmk or pdflatex in this folder yourself: local builds do not update
+the shared PDF that everyone sees.`;
+}
 }
 
-const TW_SCRIPT = `#!/usr/bin/env node
-// TeXWerk helper for agents: compile on the server and report.
-const cfg = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'mirror.json'), 'utf8'));
-const name = cfg.name ? '&name=' + encodeURIComponent(cfg.name) : '';
-const base = cfg.origin + '/api/compile?project=' + encodeURIComponent(cfg.project) + name;
-const cmd = process.argv[2] || 'compile';
-const args = process.argv.slice(3);
-const commentsUrl = cfg.origin + '/api/comments?project=' + encodeURIComponent(cfg.project) + name;
-const chatUrl = cfg.origin + '/api/chat?project=' + encodeURIComponent(cfg.project) + name;
-const stamp = (ts) => new Date(ts).toISOString().slice(0, 16).replace('T', ' ');
-const line = (m) => '[' + m.id + '] ' + stamp(m.ts) + ' ' + m.author + ': ' + m.text.split('\\n').join('\\n    ')
-  + (m.ref ? ' [→ ' + (m.ref.commentId ? 'comment ' + m.ref.commentId : m.ref.file + ':' + m.ref.line) + ']' : '');
-const getChat = async (since, wait) => {
-  const r = await fetch(chatUrl + (since ? '&since=' + encodeURIComponent(since) : '') + (wait ? '&wait=1' : ''), { headers: { 'x-texwerk-bridge': '1' } });
-  const j = await r.json();
-  if (!r.ok) { console.error(j.error); process.exit(1); }
-  return j.messages;
-};
-const opt = (flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
-const post = async (body) => {
-  const r = await fetch(commentsUrl, { method: 'POST', headers: { 'x-texwerk-bridge': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  const j = await r.json();
-  if (!r.ok) { console.error(j.error); process.exit(1); }
-  return j;
-};
-const show = (c) => {
-  const errors = c.issues.filter((i) => i.level === 'error');
-  const warnings = c.issues.filter((i) => i.level === 'warning');
-  console.log((c.ok ? 'OK' : 'FAILED') + ' — ' + c.mainFile + ': ' + errors.length + ' error(s), ' + warnings.length + ' warning(s)' + (c.hasPdf ? '' : ', no PDF'));
-  for (const i of [...errors, ...warnings]) console.log((i.level === 'error' ? 'error  ' : 'warning') + '  ' + (i.file ? i.file + (i.line ? ':' + i.line : '') + '  ' : '') + i.message);
-};
-(async () => {
-  const headers = { 'x-texwerk-bridge': '1' };
-  if (cmd === 'comments') {
-    const r = await fetch(commentsUrl, { headers });
-    const j = await r.json();
-    if (!r.ok) { console.error(j.error); process.exit(1); }
-    const list = j.threads.filter((t) => args.includes('--all') || !t.resolved);
-    if (!list.length) console.log(args.includes('--all') ? 'No comments.' : 'No open comments.');
-    for (const t of list) {
-      console.log('[' + t.id + '] ' + (t.line ? t.path + ':' + t.line : t.path + ' (text deleted)') + (t.resolved ? '  (resolved)' : ''));
-      console.log('  > ' + t.quote.split('\\n').join('\\n  > '));
-      for (const m of t.messages) console.log('  ' + m.author + ': ' + m.text.split('\\n').join('\\n    '));
-      console.log('');
-    }
-    return;
-  }
-  if (cmd === 'reply' || cmd === 'resolve' || cmd === 'reopen') {
-    if (!args[0] || (cmd === 'reply' && !args[1])) { console.error('usage: tw ' + cmd + ' <id>' + (cmd === 'reply' ? ' "text"' : '')); process.exit(2); }
-    await post({ op: cmd, id: args[0], text: args[1] });
-    console.log('ok');
-    return;
-  }
-  if (cmd === 'comment') {
-    const qi = args.indexOf('--quote');
-    const quote = qi >= 0 ? args[qi + 1] : undefined;
-    const rest = qi >= 0 ? args.slice(0, qi).concat(args.slice(qi + 2)) : args;
-    const [file, line, text] = rest;
-    if (!file || !line || !text) { console.error('usage: tw comment <file> <line> "text" [--quote "exact words"]'); process.exit(2); }
-    const j = await post({ op: 'create', path: file, line: Number(line), quote, text });
-    console.log('created ' + j.id);
-    return;
-  }
-  if (cmd === 'chat' && args.includes('--wait')) {
-    // Waits for a message by a person that mentions @agent (@all, @everyone),
-    // or with --all for any message by a person.
-    let since = opt('--since');
-    if (!since) { const all = await getChat(); since = all.length ? all[all.length - 1].id : undefined; }
-    for (;;) {
-      const list = since ? await getChat(since, true) : await getChat();
-      if (!since && !list.length) { await new Promise((r) => setTimeout(r, 2000)); continue; }
-      if (list.length) since = list[list.length - 1].id;
-      const hits = list.filter((m) => !m.agent && (args.includes('--all') || m.mentions.some((x) => x === 'agent' || x === 'all' || x === 'everyone')));
-      if (hits.length) { for (const m of hits) console.log(line(m)); return; }
-    }
-  }
-  if (cmd === 'chat') {
-    const list = await getChat(opt('--since'));
-    if (!list.length) console.log('No messages.');
-    for (const m of list) console.log(line(m));
-    return;
-  }
-  if (cmd === 'say') {
-    const ref = opt('--ref');
-    const ri = args.indexOf('--ref');
-    const text = (ri >= 0 ? args.slice(0, ri).concat(args.slice(ri + 2)) : args).join(' ');
-    if (!text) { console.error('usage: tw say "text" [--ref file:line | --ref comment:<id>]'); process.exit(2); }
-    const r = await fetch(chatUrl, { method: 'POST', headers: { 'x-texwerk-bridge': '1', 'content-type': 'application/json' }, body: JSON.stringify({ text, ref }) });
-    const j = await r.json();
-    if (!r.ok) { console.error(j.error); process.exit(1); }
-    console.log('sent ' + j.message.id);
-    return;
-  }
-  if (cmd === 'help' || cmd === '-h' || cmd === '--help') {
-    console.log([
-      'node .texwerk/tw compile | log | status',
-      'node .texwerk/tw comments [--all] | comment <file> <line> "text" [--quote "words"] | reply <id> "text" | resolve <id> | reopen <id>',
-      'node .texwerk/tw chat [--since <id>]          print the chat',
-      'node .texwerk/tw chat --wait [--all]          wait for the next message to @agent (--all: any message by a person)',
-      'node .texwerk/tw say "text" [--ref file:line | --ref comment:<id>]',
-    ].join('\\n'));
-    return;
-  }
-  if (cmd === 'compile') {
-    const r = await fetch(base + '&wait=1', { method: 'POST', headers });
-    const j = await r.json();
-    if (!r.ok) { console.error(j.error); process.exit(1); }
-    show(j.compile);
-    process.exit(j.compile.ok ? 0 : 1);
-  }
-  const r = await fetch(base, { headers });
-  const j = await r.json();
-  if (cmd === 'log') console.log(j.log || j.output);
-  else show(j.compile);
-})().catch((e) => { console.error(e.message); process.exit(1); });
-`;
 
 async function writeHelpers(): Promise<void> {
   if (!folderIntact()) return;
@@ -942,8 +853,12 @@ function startSession(): void {
     onEvent: (event: ServerEvent) => {
       if (event.t === 'hello') {
         me = event.you.name;
+        hostControl = event.hostControl ?? null;
         awareness.setLocalStateField('user', { name: `${me} · agent`, color: colorFor(`${event.you.login}:agent`), colorLight: `${colorFor(`${event.you.login}:agent`)}33`, agent: true });
         void writeHelpers();
+      } else if (event.t === 'host_control') {
+        hostControl = event.control;
+        if (folderIntact()) void writeHelpers();
       } else if (event.t === 'compile') {
         void onCompile(event.compile);
       } else if (event.t === 'moved' && event.to !== project) {

@@ -21,6 +21,20 @@ const BINARY_EXTENSIONS = new Set([
 
 export const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'ico']);
 
+/**
+ * A readable local folder name for mirroring a project. Keeps Unicode letters
+ * and digits (so "开题报告" stays "开题报告" instead of collapsing to "-"),
+ * strips unsafe separators and dot-only prefixes, and never returns empty.
+ */
+export function projectFolderName(name: string): string {
+  const cleaned = name
+    .replace(/[^\p{L}\p{N}_.-]+/gu, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 60)
+    .replace(/[-.]+$/g, '');
+  return cleaned || 'project';
+}
+
 /** Text documents larger than this are handled as opaque files. */
 export const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 

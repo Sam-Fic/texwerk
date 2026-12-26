@@ -90,6 +90,10 @@ export class Chat {
     });
   }
 
+  focusInput(): void {
+    this.input.focus();
+  }
+
   private mine(m: ChatMessage): boolean {
     const me = this.opts.me();
     return !m.agent && m.author === me.name && (m.login ?? '') === me.login;
@@ -204,7 +208,7 @@ export class Chat {
     const now = Date.now();
     const items: Node[] = [];
     if (!shown.length) {
-      items.push(h('div', { class: 'comments-empty' }, 'No messages yet. Write to everyone working on this project; @agent reaches a mirrored agent waiting with ', h('code', {}, 'tw chat --wait'), '.'));
+      items.push(h('div', { class: 'comments-empty' }, 'No messages yet. Write to everyone working on this project, or mention ', h('code', {}, '@agent'), ' to talk to your AI agent — its replies appear here.'));
     }
     let prev: ChatMessage | null = null;
     for (const m of shown) {
@@ -263,7 +267,7 @@ export class Chat {
     if (!this.choices.length) { this.suggest.hidden = true; return; }
     this.choice = Math.min(this.choice, this.choices.length - 1);
     this.suggest.replaceChildren(...this.choices.map((n, i) => {
-      const hint = n === 'agent' ? 'mirrored agents' : n === 'all' ? 'everyone in this project' : '';
+      const hint = n === 'agent' ? 'your AI agent' : n === 'all' ? 'everyone in this project' : '';
       const row = h('div', { class: `chat-choice${i === this.choice ? ' active' : ''}` }, `@${n}`, hint ? h('span', { class: 'hint' }, hint) : null);
       row.addEventListener('mousedown', (e) => { e.preventDefault(); this.pick(n); });
       return row;

@@ -12,6 +12,7 @@ import { cleanPath, cleanProjectId, cleanProjectName } from '../shared/files.ts'
 import { BRIDGE_HEADER, type Identity, type ProjectSettings } from '../shared/protocol.ts';
 import { setupCompileSandbox, synctex } from './compile.ts';
 import { cleanHostControlPatch, publishHostCompile } from './hostCompile.ts';
+import { TW_SCRIPT } from '../bridge/twScript.ts';
 import * as gitOps from './git.ts';
 import { resolveIdentity, type AccessConfig } from './identity.ts';
 import {
@@ -67,6 +68,9 @@ export interface ServerOptions {
   controlToken?: string | null;
   /** Label reported to browser clients for the host's compiler. */
   compilerLabel?: string;
+  /** Loopback URL + bearer token of the host app's one-click agent launcher (NeoSetzer). */
+  agentBridgeUrl?: string | null;
+  agentBridgeToken?: string | null;
   /**
    * Explicit project id -> arbitrary directory mapping (directories must
    * already exist). Ids must be single top-level names. Externally registered
@@ -528,6 +532,11 @@ export async function startServer(options: ServerOptions) {
     if (path === '/texwerk-connect.mjs' && options.bridgeFile) {
       return sendFile(request, response, options.bridgeFile, { noStore: true });
     }
+    if (path === '/texwerk-tw' && method === 'GET') {
+      response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+      response.end(TW_SCRIPT);
+      return;
+    }
     if (!path.startsWith('/api/') && !path.startsWith('/raw/') && !path.startsWith('/pdf/')) {
       if (!options.clientDir) throw new HttpError(404, 'client not built — run npm run build');
       const rel = path === '/' ? 'index.html' : path.slice(1);
@@ -955,6 +964,46 @@ export async function startServer(options: ServerOptions) {
 
     if (path === '/api/compile' && method === 'GET') {
       return json(response, 200, { compile: project.compile, output: project.lastOutput, log: project.lastLog });
+    }
+
+    // One-click agent launch on the host computer via NeoSetzer's loopback
+    // launcher (never exposed directly to the browser; bearer token stays
+    // server-side). Launching requires edit access (`reads` excludes POST).
+    if (path === '/api/agent/status' && method === 'GET') {
+      if (!options.agentBridgeUrl || !options.agentBridgeToken) {
+        return json(response, 200, { available: false });
+      }
+      try {
+        const r = await fetch(`${options.agentBridgeUrl}/status?project=${encodeURIComponent(project.name)}`, {
+          headers: { authorization: `Bearer ${options.agentBridgeToken}` },
+          signal: AbortSignal.timeout(5000),
+        });
+        const j = await r.json() as Record<string, unknown>;
+        if (!r.ok || j.ok === false) return json(response, 200, { available: false });
+        return json(response, 200, { ...j, available: true });
+      } catch {
+        return json(response, 200, { available: false });
+      }
+    }
+
+    if (path === '/api/agent/launch' && method === 'POST') {
+      if (!options.agentBridgeUrl || !options.agentBridgeToken) {
+        throw new HttpError(409, 'One-click launch is only available when hosted by NeoSetzer.');
+      }
+      let payload: Record<string, unknown> = {};
+      try { payload = await readJson<Record<string, unknown>>(request); } catch { payload = {}; }
+      try {
+        const r = await fetch(`${options.agentBridgeUrl}/launch`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${options.agentBridgeToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ project: project.name, requestedBy: who, tool: typeof payload.tool === 'string' ? payload.tool : undefined }),
+          signal: AbortSignal.timeout(60_000),
+        });
+        const j = await r.json().catch(() => ({})) as Record<string, unknown>;
+        return json(response, r.status, r.ok ? { ...j, ok: j.ok !== false } : { ok: false, error: String(j.error ?? j.message ?? `HTTP ${r.status}`) });
+      } catch (err) {
+        throw new HttpError(502, `Could not reach the host agent launcher: ${(err as Error).message}`);
+      }
     }
 
     if (path === '/api/settings' && method === 'POST') {

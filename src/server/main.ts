@@ -44,6 +44,8 @@ let tlsCert: string | null = null;
 let tlsKey: string | null = null;
 let externalCompile = false;
 let controlToken: string | null = process.env.TEXWERK_CONTROL_TOKEN ?? null;
+const agentBridgeUrl = process.env.TEXWERK_AGENT_URL ?? null;
+const agentBridgeToken = process.env.TEXWERK_AGENT_TOKEN ?? null;
 let compilerLabel = 'NeoSetzer';
 const projectDirs: Record<string, string> = {};
 for (let i = 0; i < args.length; i++) {
@@ -126,6 +128,8 @@ try {
     tls: tlsHost && tlsCert && tlsKey ? { host: tlsHost, port: tlsPort, certFile: tlsCert, keyFile: tlsKey } : undefined,
     externalCompile,
     controlToken: externalCompile ? controlToken : null,
+    agentBridgeUrl,
+    agentBridgeToken,
     compilerLabel,
     projectDirs,
   });

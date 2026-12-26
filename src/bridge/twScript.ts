@@ -1,0 +1,154 @@
+// Shared standalone `tw` helper script written into .texwerk/ for agents.
+// Imported by both the folder mirror bridge and the TeXWerk HTTP server
+// (which serves it at /texwerk-tw for direct in-place agent setups).
+export const TW_SCRIPT = `#!/usr/bin/env node
+// TeXWerk helper for agents: compile on the server and report.
+const cfg = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'mirror.json'), 'utf8'));
+const name = cfg.name ? '&name=' + encodeURIComponent(cfg.name) : '';
+const base = cfg.origin + '/api/compile?project=' + encodeURIComponent(cfg.project) + name;
+const cmd = process.argv[2] || 'compile';
+const args = process.argv.slice(3);
+const commentsUrl = cfg.origin + '/api/comments?project=' + encodeURIComponent(cfg.project) + name;
+const chatUrl = cfg.origin + '/api/chat?project=' + encodeURIComponent(cfg.project) + name;
+const pdfUrl = cfg.origin + '/pdf/' + encodeURIComponent(cfg.project) + '/output.pdf' + (cfg.name ? '?name=' + encodeURIComponent(cfg.name) : '');
+const savePdf = async () => {
+  try {
+    const r = await fetch(pdfUrl);
+    if (r.ok) require('fs').writeFileSync(require('path').join(__dirname, 'output.pdf'), Buffer.from(await r.arrayBuffer()));
+    const lr = await fetch(base, { headers: { 'x-texwerk-bridge': '1' } });
+    const lj = await lr.json();
+    if (lj && (lj.log || lj.output)) require('fs').writeFileSync(require('path').join(__dirname, 'output.log'), String(lj.log || lj.output), 'utf8');
+  } catch {}
+};
+
+const stamp = (ts) => new Date(ts).toISOString().slice(0, 16).replace('T', ' ');
+const line = (m) => '[' + m.id + '] ' + stamp(m.ts) + ' ' + m.author + ': ' + m.text.split('\\n').join('\\n    ')
+  + (m.ref ? ' [→ ' + (m.ref.commentId ? 'comment ' + m.ref.commentId : m.ref.file + ':' + m.ref.line) + ']' : '');
+const getChat = async (since, wait) => {
+  const r = await fetch(chatUrl + (since ? '&since=' + encodeURIComponent(since) : '') + (wait ? '&wait=1' : ''), { headers: { 'x-texwerk-bridge': '1' } });
+  const j = await r.json();
+  if (!r.ok) { console.error(j.error); process.exit(1); }
+  return j.messages;
+};
+const opt = (flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
+const post = async (body) => {
+  const r = await fetch(commentsUrl, { method: 'POST', headers: { 'x-texwerk-bridge': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) { console.error(j.error); process.exit(1); }
+  return j;
+};
+const show = (c) => {
+  const errors = c.issues.filter((i) => i.level === 'error');
+  const warnings = c.issues.filter((i) => i.level === 'warning');
+  console.log((c.ok ? 'OK' : 'FAILED') + ' — ' + c.mainFile + ': ' + errors.length + ' error(s), ' + warnings.length + ' warning(s)' + (c.hasPdf ? '' : ', no PDF'));
+  for (const i of [...errors, ...warnings]) console.log((i.level === 'error' ? 'error  ' : 'warning') + '  ' + (i.file ? i.file + (i.line ? ':' + i.line : '') + '  ' : '') + i.message);
+};
+(async () => {
+  const headers = { 'x-texwerk-bridge': '1' };
+  if (cmd === 'comments') {
+    const r = await fetch(commentsUrl, { headers });
+    const j = await r.json();
+    if (!r.ok) { console.error(j.error); process.exit(1); }
+    const list = j.threads.filter((t) => args.includes('--all') || !t.resolved);
+    if (!list.length) console.log(args.includes('--all') ? 'No comments.' : 'No open comments.');
+    for (const t of list) {
+      console.log('[' + t.id + '] ' + (t.line ? t.path + ':' + t.line : t.path + ' (text deleted)') + (t.resolved ? '  (resolved)' : ''));
+      console.log('  > ' + t.quote.split('\\n').join('\\n  > '));
+      for (const m of t.messages) console.log('  ' + m.author + ': ' + m.text.split('\\n').join('\\n    '));
+      console.log('');
+    }
+    return;
+  }
+  if (cmd === 'reply' || cmd === 'resolve' || cmd === 'reopen') {
+    if (!args[0] || (cmd === 'reply' && !args[1])) { console.error('usage: tw ' + cmd + ' <id>' + (cmd === 'reply' ? ' "text"' : '')); process.exit(2); }
+    await post({ op: cmd, id: args[0], text: args[1] });
+    console.log('ok');
+    return;
+  }
+  if (cmd === 'comment') {
+    const qi = args.indexOf('--quote');
+    const quote = qi >= 0 ? args[qi + 1] : undefined;
+    const rest = qi >= 0 ? args.slice(0, qi).concat(args.slice(qi + 2)) : args;
+    const [file, line, text] = rest;
+    if (!file || !line || !text) { console.error('usage: tw comment <file> <line> "text" [--quote "exact words"]'); process.exit(2); }
+    const j = await post({ op: 'create', path: file, line: Number(line), quote, text });
+    console.log('created ' + j.id);
+    return;
+  }
+  if (cmd === 'chat' && args.includes('--wait')) {
+    // Waits for a message by a person that mentions @agent (@all, @everyone),
+    // or with --all for any message by a person.
+    let since = opt('--since');
+    if (!since) { const all = await getChat(); since = all.length ? all[all.length - 1].id : undefined; }
+    for (;;) {
+      const list = since ? await getChat(since, true) : await getChat();
+      if (!since && !list.length) { await new Promise((r) => setTimeout(r, 2000)); continue; }
+      if (list.length) since = list[list.length - 1].id;
+      const hits = list.filter((m) => !m.agent && (args.includes('--all') || m.mentions.some((x) => x === 'agent' || x === 'all' || x === 'everyone')));
+      if (hits.length) { for (const m of hits) console.log(line(m)); return; }
+    }
+  }
+  if (cmd === 'chat') {
+    const list = await getChat(opt('--since'));
+    if (!list.length) console.log('No messages.');
+    for (const m of list) console.log(line(m));
+    return;
+  }
+  if (cmd === 'say') {
+    const ref = opt('--ref');
+    const ri = args.indexOf('--ref');
+    const text = (ri >= 0 ? args.slice(0, ri).concat(args.slice(ri + 2)) : args).join(' ');
+    if (!text) { console.error('usage: tw say "text" [--ref file:line | --ref comment:<id>]'); process.exit(2); }
+    const r = await fetch(chatUrl, { method: 'POST', headers: { 'x-texwerk-bridge': '1', 'content-type': 'application/json' }, body: JSON.stringify({ text, ref }) });
+    const j = await r.json();
+    if (!r.ok) { console.error(j.error); process.exit(1); }
+    console.log('sent ' + j.message.id);
+    return;
+  }
+  if (cmd === 'help' || cmd === '-h' || cmd === '--help') {
+    console.log([
+      'node .texwerk/tw compile [--timeout <seconds>] | log | status',
+      'node .texwerk/tw comments [--all] | comment <file> <line> "text" [--quote "words"] | reply <id> "text" | resolve <id> | reopen <id>',
+      'node .texwerk/tw chat [--since <id>]          print the chat',
+      'node .texwerk/tw chat --wait [--all]          wait for the next message to @agent (--all: any message by a person)',
+      'node .texwerk/tw say "text" [--ref file:line | --ref comment:<id>]',
+    ].join('\\n'));
+    return;
+  }
+  if (cmd === 'compile') {
+    const timeoutMs = (Number(opt('--timeout')) || 180) * 1000;
+    const deadline = Date.now() + timeoutMs;
+    const r = await fetch(base + '&wait=1', { method: 'POST', headers });
+    const j = await r.json();
+    if (!r.ok) { console.error(j.error); process.exit(1); }
+    if (!j.external) { show(j.compile); await savePdf(); process.exit(j.compile.ok ? 0 : 1); }
+    // NeoSetzer (externalCompile) compiles asynchronously on the host and
+    // returns the PREVIOUS compile summary right away. Deny refuses; auto/ask
+    // must poll until a newer finished compile (rev bump) arrives.
+    if (!j.accepted || j.policy === 'deny') {
+      console.error('Compile refused: compilation is controlled by the host (Web Compile Requests: deny). Only the host user can build right now.');
+      process.exit(1);
+    }
+    const baseRev = j.compile && typeof j.compile.rev === 'number' ? j.compile.rev : -1;
+    console.log(j.policy === 'ask'
+      ? 'Compile requested — waiting for the host user to approve and build…'
+      : 'Compile requested — waiting for the host build…');
+    for (;;) {
+      await new Promise((res) => setTimeout(res, 1000));
+      const gr = await fetch(base, { headers });
+      const gj = await gr.json();
+      if (!gr.ok) { console.error(gj.error); process.exit(1); }
+      const c = gj.compile;
+      if (c && c.state === 'done' && c.rev !== baseRev) { show(c); await savePdf(); process.exit(c.ok ? 0 : 1); }
+      if (Date.now() > deadline) {
+        console.error('Timed out waiting for the host compile (it may still be pending approval or queued). Run node .texwerk/tw status to check later.');
+        process.exit(1);
+      }
+    }
+  }
+  const r = await fetch(base, { headers });
+  const j = await r.json();
+  if (cmd === 'log') console.log(j.log || j.output);
+  else show(j.compile);
+})().catch((e) => { console.error(e.message); process.exit(1); });
+`;

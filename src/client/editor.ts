@@ -1,6 +1,6 @@
 import * as Y from 'yjs';
 import { Awareness } from 'y-protocols/awareness';
-import { colorFor } from '@shared/files.ts';
+import { colorFor, projectFolderName } from '@shared/files.ts';
 import { Provider } from '@shared/provider.ts';
 import { formatMegabytes, GITHUB_MAX_FILE_BYTES, LARGE_FILE_BYTES, pdfSizeLevel, PDF_SIZE_BAD, PDF_SIZE_WARN, type BinInfo, type CompileSummary, type HostControlInfo, type Identity, type ProjectSettings, type ServerEvent } from '@shared/protocol.ts';
 import { CodeEditor } from './codeEditor.ts';
@@ -66,7 +66,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   const historyBtn = h('button', { title: 'Full edit history, labelled versions' }, 'History');
   const labelBtn = h('button', { title: 'Save a named version (a git commit)' }, 'Label version');
   const gitBtn = h('button', { title: 'Git remote, push and pull' }, 'Git…');
-  const agentBtn = h('button', { title: 'Mirror this project to your computer for your editor or agent' }, 'Agent…');
+  const agentBtn = h('button', { title: 'Launch an AI agent on the host, or mirror this project to a local folder' }, 'Agent…');
   const downloadBtn = h('button', { title: 'Download' }, 'Download ▾');
   const shareBtn = h('button', { title: 'Who can open and edit this project' }, 'Share…');
   const treeToggle = h('button', { class: 'tree-toggle', title: 'Hide Files sidebar (Ctrl+B)', 'aria-pressed': 'true' }, 'Files');
@@ -1146,22 +1146,101 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   agentBtn.addEventListener('click', () => {
     const origin = location.origin;
     const session = `${origin}/?project=${encodeURIComponent(project)}${access ? '' : `&name=${encodeURIComponent(me.name)}`}`;
-    const folder = project.replace(/[^\w.-]+/g, '-');
-    const command = `curl -fsSL ${origin}/texwerk-connect.mjs -o texwerk-connect.mjs && node texwerk-connect.mjs '${session}' ${folder}`;
-    dialog((close) => [
-      h('h2', {}, 'Bring your own agent — or editor'),
-      h('p', {}, 'Run this on your computer (needs Node 22+). It mirrors the project into ', h('code', {}, `./${folder}`), ' and keeps it in sync both ways, live, for as long as it runs.'),
+    const folder = projectFolderName(project);
+    const command = `curl -fsSL ${origin}/texwerk-connect.mjs -o texwerk-connect.mjs && node texwerk-connect.mjs '${session}' '${folder}'`;
+    const compileItem = !externalCompileUi()
+      ? h('span', {}, 'The agent can compile and read the result: ', h('code', {}, 'node .texwerk/tw compile'), ' prints errors; the PDF lands in ', h('code', {}, '.texwerk/output.pdf'), '. Instructions are in ', h('code', {}, '.texwerk/AGENT.md'), '.')
+      : hostControl?.webCompile === 'deny'
+        ? h('span', {}, 'Compiles are host-controlled: ', h('code', {}, 'node .texwerk/tw compile'), ' explains why web builds are off. After the host compiles, the PDF lands in ', h('code', {}, '.texwerk/output.pdf'), '. Instructions are in ', h('code', {}, '.texwerk/AGENT.md'), '.')
+        : h('span', {}, 'The agent can request a host compile with ', h('code', {}, 'node .texwerk/tw compile'), ' — it waits for NeoSetzer on the host to build (per Web Compile Requests policy) and prints the result; the PDF lands in ', h('code', {}, '.texwerk/output.pdf'), '. Instructions are in ', h('code', {}, '.texwerk/AGENT.md'), '.');
+    let launchInFlight = false;
+    let launchLabel = 'Launch Agent';
+    let closeAgentDialog = (): void => {};
+    const openChatForAgent = (): void => {
+      closeAgentDialog();
+      if (isNarrowViewport()) applyMobilePane('chat');
+      else viewer.showTab('chat');
+      chat.focusInput();
+    };
+    const launchBtn = h('button', { class: 'primary' }, launchLabel);
+    const openChatBtn = h('button', {
+      class: 'agent-open-chat',
+      title: 'Switch to the Chat tab and mention @agent to talk to your agent',
+      onclick: openChatForAgent,
+    }, 'Open Chat (@agent)');
+    const launchStatus = h('p', { class: 'muted' }, 'Starts your configured agent CLI on the computer running NeoSetzer — bare, with no preset prompt, directly in the live project folder.');
+    const chatTip = h('p', { class: 'agent-chat-tip' }, 'To talk to it from the browser: go to ', h('b', {}, 'Chat'), ' and mention ', h('code', {}, '@agent'), ' (you can also type directly in its terminal).');
+    launchBtn.addEventListener('click', async () => {
+      if (launchInFlight) return;
+      launchInFlight = true;
+      launchBtn.setAttribute('disabled', '');
+      launchBtn.textContent = 'Starting Agent…';
+      launchStatus.className = 'muted';
+      launchStatus.textContent = 'Starting on the host without a preset prompt — if NeoSetzer asks for tool confirmation, approve it there.';
+      try {
+        const r = await api<{ tool?: string; folder?: string; chat_relay?: boolean; message?: string }>('POST', `/api/agent/launch?project=${encodeURIComponent(project)}`, {});
+        launchStatus.className = '';
+        const started = `Started ${r.tool || 'agent'} on the host without a preset prompt${r.folder ? ` (working directly in ${r.folder})` : ''}.`;
+        launchStatus.textContent = started + (r.chat_relay !== false
+          ? ' Use the button below (or the Chat tab) and write @agent — your message goes straight to the agent and it replies in Chat.'
+          : ' Talk to it in its terminal, or ask it there to run `node .texwerk/tw chat --wait` so it receives @agent chat messages.');
+        openChatBtn.classList.add('primary');
+        toast(`Agent started on the host${r.tool ? ` (${r.tool})` : ''}`, 'ok', 2500);
+      } catch (err) {
+        launchStatus.className = 'muted agent-err';
+        launchStatus.textContent = (err as Error).message || 'Could not launch the agent on the host.';
+      } finally {
+        launchInFlight = false;
+        launchBtn.removeAttribute('disabled');
+        launchBtn.textContent = launchLabel;
+      }
+    });
+    const oneClickBox = h('div', { class: 'agent-oneclick' },
+      h('h3', {}, 'One-click on the host (NeoSetzer)'),
+      h('p', {}, 'Uses your active agent CLI from NeoSetzer Preferences. It works ', h('b', {}, 'directly in the original project folder'), ' on the host — no mirror copy: saves sync live to everyone here, and compiles run through NeoSetzer (PhiTeX).'),
+      h('div', { class: 'actions' }, launchBtn, openChatBtn),
+      launchStatus,
+      chatTip,
+    );
+    oneClickBox.style.display = 'none';
+    const manualDetails = h('details', { class: 'agent-manual', open: '' },
+      h('summary', {}, 'Run on another computer, or use a separate mirror folder'),
+      h('p', {}, 'Run this on another computer (needs Node 22+). It mirrors the project into ', h('code', {}, `./${folder}`), ' and keeps it in sync both ways, live, for as long as it runs. (On the host computer itself, an editor or agent can also open the project folder directly — it is already live.)'),
       h('pre', { class: 'cmd' }, command),
-      h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: () => void copyText(command).then(() => toast('Command copied', 'ok', 1500)) }, 'Copy command')),
-      h('h3', {}, 'Then'),
+      h('div', { class: 'actions' }, h('button', { onclick: () => void copyText(command).then(() => toast('Command copied', 'ok', 1500)) }, 'Copy command')),
+      h('h3', {}, 'With a mirror folder'),
       h('ul', {},
         h('li', {}, 'Start Claude Code, Codex or any agent in that folder. Every save it makes reaches everyone here within a fraction of a second, merged character by character with what people are typing, and shows in History as ', h('b', {}, `${me.name} · agent`), '.'),
         h('li', {}, 'Or open the folder in your own editor (VS Code, Vim, Emacs…). Turn on auto-reload of changed files so collaborators\' edits appear in your buffer.'),
-        h('li', {}, 'The agent can compile and read the result: ', h('code', {}, 'node .texwerk/tw compile'), ' prints errors; the PDF lands in ', h('code', {}, '.texwerk/output.pdf'), '. Instructions are in ', h('code', {}, '.texwerk/AGENT.md'), '.'),
+        h('li', {}, compileItem),
         h('li', {}, 'Talk to it in the Chat tab: write ', h('code', {}, '@agent'), '. An agent waiting with ', h('code', {}, 'node .texwerk/tw chat --wait'), ' gets the message and answers with ', h('code', {}, 'tw say "…"'), '; it reads the conversation in ', h('code', {}, '.texwerk/chat.md'), '.')),
-      h('p', { class: 'muted' }, 'Nothing runs on the server on your behalf. Ctrl+C stops the mirror; the folder stays.'),
-      h('div', { class: 'actions' }, h('button', { onclick: close }, 'Close')),
-    ], { wide: true });
+      h('p', { class: 'muted' }, 'Ctrl+C stops the mirror bridge; the folder stays.'),
+    );
+    dialog((close) => {
+      closeAgentDialog = close;
+      return [
+        h('h2', {}, 'Bring your own agent — or editor'),
+        oneClickBox,
+        manualDetails,
+        h('div', { class: 'actions' }, h('button', { onclick: close }, 'Close')),
+      ];
+    }, { wide: true });
+    void api<{ available?: boolean; tool?: string; tool_available?: boolean; chat_relay?: boolean }>('GET', `/api/agent/status?project=${encodeURIComponent(project)}`)
+      .then((st) => {
+        if (!st.available) return;
+        oneClickBox.style.display = '';
+        manualDetails.removeAttribute('open');
+        if (st.tool) {
+          launchLabel = `Launch Agent (${st.tool})`;
+          launchBtn.textContent = launchLabel;
+          if (st.tool_available === false) {
+            launchStatus.className = 'muted agent-err';
+            launchStatus.textContent = `The selected agent CLI (${st.tool}) was not found on the host. Pick an installed one in NeoSetzer Preferences → AI Settings.`;
+            launchBtn.setAttribute('disabled', '');
+          }
+        }
+      })
+      .catch(() => { /* one-click unavailable: manual instructions stay expanded */ });
   });
 
   // ------------------------------------------------------------ download

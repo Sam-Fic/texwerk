@@ -750,6 +750,15 @@ html.pdf-fullscreen-open, html.pdf-fullscreen-open body { overflow: hidden; over
 }
 .dialog pre.out.bad { color: var(--danger); }
 .dialog ul { margin: 0; padding-left: 18px; color: var(--text); line-height: 1.6; }
+.agent-oneclick { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255, 255, 255, 0.03); }
+.agent-oneclick h3 { margin: 0; }
+.agent-oneclick .actions { justify-content: flex-start; }
+.agent-oneclick p { font-size: 13px; }
+.agent-oneclick .agent-chat-tip { margin: 0; opacity: 0.9; }
+.agent-err { color: var(--danger) !important; }
+details.agent-manual summary { cursor: pointer; color: var(--dim); font-weight: 600; font-size: 12px; padding: 4px 0; }
+details.agent-manual summary:hover { color: var(--text); }
+details.agent-manual[open] > *:not(summary) { margin-top: 10px; }
 .dialog .kv { display: grid; grid-template-columns: 110px 1fr; gap: 4px 10px; color: var(--dim); }
 .dialog .kv b { color: var(--text); font-weight: 500; }
 

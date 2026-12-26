@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import * as Y from 'yjs';
-import { cleanPath, cleanProjectName, isBuildArtifact, isEditorTempFile, isTextFile } from '../src/shared/files.ts';
+import { cleanPath, cleanProjectName, isBuildArtifact, isEditorTempFile, isTextFile, projectFolderName } from '../src/shared/files.ts';
 import { applyEditsToYText, editsBetween, setYText } from '../src/shared/textDiff.ts';
 import { parseLog } from '../src/server/compile.ts';
 import { findInclude, graphicsPaths, includesOnLine, resolveGraphic } from '../src/shared/figures.ts';
@@ -56,6 +56,16 @@ test('paths: unsafe paths and reserved folders are refused', () => {
   assert.equal(cleanProjectName('My Paper'), 'My Paper');
   assert.equal(cleanProjectName('../x'), null);
   assert.equal(cleanProjectName('.hidden'), null);
+});
+
+test('projectFolderName keeps Unicode letters and never returns - or empty', () => {
+  assert.equal(projectFolderName('开题报告'), '开题报告');
+  assert.equal(projectFolderName('My Paper (2026)'), 'My-Paper-2026');
+  assert.equal(projectFolderName('../../etc/passwd'), 'etc-passwd');
+  assert.equal(projectFolderName('论文 v2.1'), '论文-v2.1');
+  assert.equal(projectFolderName('---'), 'project');
+  assert.equal(projectFolderName('✨🎉✨'), 'project');
+  assert.equal(projectFolderName(''), 'project');
 });
 
 test('file classification', () => {
