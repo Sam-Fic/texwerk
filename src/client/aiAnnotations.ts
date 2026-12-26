@@ -405,7 +405,7 @@ export class AiAnnotationsPanel {
       list.push(h('div', { class: 'comments-empty' },
         this.items.length
           ? 'No pending AI annotations.'
-          : 'No AI annotations yet. Select source text in the editor and click ✨ AI (or press Ctrl+Alt+A). Syncs with NeoSetzer AI annotations.'));
+          : 'No AI annotations yet. Select source text in the editor and click AI (or press Ctrl+Alt+A). Syncs with NeoSetzer AI annotations.'));
     }
     let historyHeading = false;
     for (const a of shown) {

@@ -2,6 +2,7 @@ import type * as Y from 'yjs';
 import { extensionOf, IMAGE_EXTENSIONS } from '@shared/files.ts';
 import type { BinInfo } from '@shared/protocol.ts';
 import { api, confirmDialog, dialog, h, menuAt, prompt, toast, upload, withName } from './ui.ts';
+import { icon } from './icons.ts';
 
 /**
  * The file browser on the left, Overleaf-style: folders, files, the main
@@ -60,16 +61,16 @@ export class FileTree {
     this.opts = opts;
     try { for (const p of JSON.parse(localStorage.getItem(`texwerk-collapsed:${opts.project()}`) ?? '[]')) this.collapsed.add(p); } catch { /* none */ }
     this.headButtons.push(
-      h('button', { class: 'ghost icon', title: 'New file', onclick: () => void this.newFile('') }, '+file'),
-      h('button', { class: 'ghost icon', title: 'New folder', onclick: () => void this.newFolder('') }, '+dir'),
-      h('button', { class: 'ghost icon', title: 'Upload files', onclick: () => this.pickUpload('') }, '↑'));
-    const trashBtn = h('button', { class: 'ghost icon', title: 'Trash: deleted files and folders', onclick: () => void this.showTrash() }, 'trash');
+      h('button', { class: 'ghost icon icon-only', title: 'New file', 'aria-label': 'New file', onclick: () => void this.newFile('') }, icon('file-add-line')),
+      h('button', { class: 'ghost icon icon-only', title: 'New folder', 'aria-label': 'New folder', onclick: () => void this.newFolder('') }, icon('folder-add-line')),
+      h('button', { class: 'ghost icon icon-only', title: 'Upload files', 'aria-label': 'Upload files', onclick: () => this.pickUpload('') }, icon('file-upload-line')));
+    const trashBtn = h('button', { class: 'ghost icon icon-only', title: 'Trash: deleted files and folders', 'aria-label': 'Trash', onclick: () => void this.showTrash() }, icon('delete-bin-line'));
     const collapseBtn = h('button', {
-      class: 'ghost icon tree-collapse-btn',
+      class: 'ghost icon icon-only tree-collapse-btn',
       title: 'Hide Files sidebar (Ctrl+B)',
       'aria-label': 'Hide Files sidebar',
       onclick: () => opts.onToggleCollapsed?.(),
-    }, '«');
+    }, icon('sidebar-fold-line'));
     const head = h('div', { class: 'pane-head' }, h('span', { class: 'label' }, 'Files'), h('span', { class: 'spacer' }), ...this.headButtons, trashBtn, collapseBtn);
     this.hint = h('div', { class: 'tree-hint' }, 'Drop files or folders here to upload.');
     this.root.append(head, this.list, this.hint);
@@ -168,7 +169,7 @@ export class FileTree {
       draggable: this.readOnly ? 'false' : 'true',
       title: node.path,
     },
-    h('span', { class: 'twisty' }, node.dir ? (this.collapsed.has(node.path) ? '▸' : '▾') : ''),
+    h('span', { class: 'twisty' }, node.dir ? icon(this.collapsed.has(node.path) ? 'arrow-right-s-line' : 'arrow-down-s-line', 12) : ''),
     h('span', { class: `kind ${kindClass}` }, kind));
     if (this.renaming === node.path) {
       const input = h('input', { class: 'rename', value: node.name, spellcheck: 'false' });
@@ -199,7 +200,7 @@ export class FileTree {
       for (const p of people.slice(0, 4)) dots.append(h('span', { style: `background:${p.split('|')[1]}` }));
       row.append(dots);
     }
-    const more = h('button', { class: 'ghost', title: 'More' }, '⋯');
+    const more = h('button', { class: 'ghost icon-only', title: 'More', 'aria-label': 'More' }, icon('more-fill'));
     more.addEventListener('click', (e) => {
       e.stopPropagation();
       const r = more.getBoundingClientRect();

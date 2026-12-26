@@ -18,6 +18,7 @@ import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
 import { vim, Vim, CodeMirror as VimCM } from '@replit/codemirror-vim';
 import type { Awareness } from 'y-protocols/awareness';
 import { extensionOf } from '@shared/files.ts';
+import { icon } from './icons.ts';
 import { latexSupport, type LatexProject } from './latex.ts';
 import { spellcheck } from './spellcheck.ts';
 import { isProseFile } from '@shared/prose.ts';
@@ -155,14 +156,14 @@ function commentTooltip(onComment: () => void, onAiAnnotate?: () => void) {
           const dom = document.createElement('div');
           dom.className = 'cm-comment-tip cm-tip-group';
           const b = document.createElement('button');
-          b.textContent = '💬 Comment';
+          b.append(icon('chat-1-line', 12), 'Comment');
           b.title = 'Comment on the selected text (Ctrl+Alt+M)';
           b.addEventListener('mousedown', (e) => { e.preventDefault(); onComment(); });
           dom.append(b);
           if (onAiAnnotate) {
             const ai = document.createElement('button');
             ai.className = 'cm-ai-tip-btn';
-            ai.textContent = '✨ AI';
+            ai.append(icon('sparkling-line', 12), 'AI');
             ai.title = 'Add a NeoSetzer AI annotation on the selected text (Ctrl+Alt+A)';
             ai.addEventListener('mousedown', (e) => { e.preventDefault(); onAiAnnotate(); });
             dom.append(ai);

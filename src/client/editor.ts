@@ -17,6 +17,7 @@ import type { AuthorInfo } from '@shared/protocol.ts';
 import type { CommentThread } from '@shared/comments.ts';
 import { api, ApiError, copyText, dialog, h, initials, menu, menuAt, storedName, storeName, toast, withName } from './ui.ts';
 import { showPicker, showShareDialog, type Me } from './picker.ts';
+import { icon } from './icons.ts';
 
 const AI_COLOR = '#e5a50a';
 
@@ -54,22 +55,22 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
 
   // ------------------------------------------------------------ chrome
   const presenceEl = h('div', { class: 'presence' });
-  const brand = h('a', { class: 'brand', href: './', title: 'All projects' }, '‹ TEXWERK');
+  const brand = h('a', { class: 'brand', href: './', title: 'All projects' }, icon('arrow-left-s-line'), h('span', {}, 'TEXWERK'));
   brand.addEventListener('click', (e) => {
     if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
     e.preventDefault();
     showPicker({ me: meInfo, dismissable: true, current: project });
   });
   const compileBtn = h('button', { class: 'primary', title: 'Compile (Ctrl+S / Ctrl+Enter)' },
-    h('span', { class: 'play-glyph' }, '▶'), h('span', { class: 'recompile-word' }, 'Recompile'));
-  const compileMore = h('button', { class: 'primary', title: 'Compile settings' }, '▾');
+    h('span', { class: 'play-glyph' }, icon('play-fill')), h('span', { class: 'recompile-word' }, 'Recompile'));
+  const compileMore = h('button', { class: 'primary', title: 'Compile settings', 'aria-label': 'Compile settings' }, icon('arrow-down-s-line'));
   // The compiled PDF's size, and a warning when pages are slow to draw.
   const pdfInfoBtn = h('button', { class: 'pdf-info', hidden: true });
   const historyBtn = h('button', { title: 'Full edit history, labelled versions' }, 'History');
   const labelBtn = h('button', { title: 'Save a named version (a git commit)' }, 'Label version');
   const gitBtn = h('button', { title: 'Git remote, push and pull' }, 'Git…');
   const agentBtn = h('button', { title: 'Launch an AI agent on the host, or mirror this project to a local folder' }, 'Agent…');
-  const downloadBtn = h('button', { title: 'Download' }, 'Download ▾');
+  const downloadBtn = h('button', { class: 'download-btn', title: 'Download' }, h('span', {}, 'Download'), icon('arrow-down-s-line', 12));
   const shareBtn = h('button', { title: 'Who can open and edit this project' }, 'Share…');
   const treeToggle = h('button', { class: 'tree-toggle', title: 'Hide Files sidebar (Ctrl+B)', 'aria-pressed': 'true' }, 'Files');
   // Narrow windows show one of editor and viewer at a time.
@@ -263,7 +264,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     pdfInfoBtn.className = `pdf-info ${slowPages.length ? 'bad' : level}`;
     pdfInfoBtn.replaceChildren(
       bytes !== undefined ? h('span', { class: `size ${level}` }, formatMegabytes(bytes)) : '',
-      slowPages.length ? h('span', { class: 'slow' }, `⚠ slow ${pageList(slowPages)}`) : '');
+      slowPages.length ? h('span', { class: 'slow' }, icon('error-warning-line', 12), `slow ${pageList(slowPages)}`) : '');
     pdfInfoBtn.title = [
       bytes !== undefined ? `The compiled PDF is ${formatMegabytes(bytes)}. Everyone opening the project downloads all of it.` : '',
       slowPages.length ? `Some pages take long to draw: ${pageList(slowPages)}.` : '',
@@ -767,7 +768,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
         class: `person${isMe ? ' me' : ''}${agent ? ' agent' : ''}`,
         style: `background:${u.color}`,
         title: `${u.name}${isMe ? ` (you${elsewhere})` : ''}${files ? ` — ${files}` : ''}`,
-      }, agent ? '⚙' : initials(u.name));
+      }, agent ? icon('robot-2-line', 12) : initials(u.name));
       if (!isMe && active) node.addEventListener('click', () => followPeer(active.state));
       return node;
     }));
@@ -802,14 +803,14 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     window.clearTimeout(compileLabelTimer);
     const shownFor = Date.now() - compileClickedAt;
     if (running || shownFor < 700) {
-      compileBtn.replaceChildren(h('span', { class: 'play-glyph' }, '…'), h('span', { class: 'recompile-word' }, 'Compiling'));
+      compileBtn.replaceChildren(h('span', { class: 'play-glyph' }, icon('loader-4-line', 14, 'spin')), h('span', { class: 'recompile-word' }, 'Compiling'));
       compileBtn.classList.add('busy');
       if (!running) compileLabelTimer = window.setTimeout(() => setCompile(summary), 700 - shownFor);
       if (!running) return;
     } else {
       const deny = externalCompileUi() && hostControl?.webCompile === 'deny';
       compileBtn.replaceChildren(
-        h('span', { class: 'play-glyph' }, deny ? '⊘' : '▶'),
+        h('span', { class: 'play-glyph' }, icon(deny ? 'prohibited-line' : 'play-fill')),
         h('span', { class: 'recompile-word' }, externalCompileUi() ? (deny ? 'Host Controlled' : 'Request Compile') : 'Recompile'));
       compileBtn.classList.remove('busy');
     }
@@ -845,7 +846,9 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     if (externalCompileUi() && (clean || hostControl?.webCompile === 'deny')) return;
     compileClickedAt = Date.now();
     viewer.noteCompileClicked(me.name);
-    compileBtn.textContent = externalCompileUi() ? '… Requesting' : '… Compiling';
+    compileBtn.replaceChildren(
+      h('span', { class: 'play-glyph' }, icon('loader-4-line', 14, 'spin')),
+      h('span', { class: 'recompile-word' }, externalCompileUi() ? 'Requesting' : 'Compiling'));
     compileBtn.classList.add('busy');
     try {
       const r = await api<{ accepted?: boolean; policy?: string }>('POST', `/api/compile?project=${encodeURIComponent(project)}${clean ? '&clean=1' : ''}`);

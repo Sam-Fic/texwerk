@@ -4,6 +4,7 @@ import { unifiedMergeView } from '@codemirror/merge';
 import { colorFor } from '@shared/files.ts';
 import type { GitLabel, HistoryEntry } from '@shared/protocol.ts';
 import { api, confirmDialog, formatTime, h, toast, withName } from './ui.ts';
+import { icon } from './icons.ts';
 
 /**
  * The history view: every change to the project, grouped into bursts of
@@ -127,8 +128,8 @@ export class HistoryView {
       h('div', { class: 'pane-head' },
         h('span', { class: 'label' }, 'History'),
         h('span', { class: 'spacer' }),
-        h('button', { class: 'ghost icon', onclick: () => this.opts.onLabel() }, '+ label'),
-        h('button', { class: 'ghost icon', onclick: () => this.opts.onClose() }, 'close')),
+        h('button', { class: 'ghost icon', title: 'Label a version', onclick: () => this.opts.onLabel() }, icon('add-line'), 'label'),
+        h('button', { class: 'ghost icon icon-only', title: 'Close history', 'aria-label': 'Close history', onclick: () => this.opts.onClose() }, icon('close-line'))),
       ...rows);
   }
 

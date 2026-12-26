@@ -2,6 +2,7 @@ import type * as Y from 'yjs';
 import { allThreads, sortThreads, type CommentThread } from '@shared/comments.ts';
 import { colorFor } from '@shared/files.ts';
 import { api, confirmDialog, copyText, formatTime, h, toast } from './ui.ts';
+import { icon } from './icons.ts';
 
 /**
  * Comment threads in the browser: the list (the Comments tab), a thread
@@ -125,10 +126,10 @@ export class Comments {
         e.stopPropagation();
         const link = this.link(t.id);
         void copyText(link).then(() => toast('Link to this comment copied', 'ok', 1500), () => toast(link));
-      } }, 'Link'),
+      } }, icon('link'), 'Link'),
       t.resolved
-        ? h('button', { class: 'ghost icon', title: 'Reopen this thread', onclick: () => void this.act({ op: 'reopen', id: t.id }) }, 'Reopen')
-        : h('button', { class: 'ghost icon', title: 'Mark as resolved: hidden from the editor and PDF, kept in the list', onclick: () => void this.act({ op: 'resolve', id: t.id }).then((ok) => { if (ok && inPopover) this.closePopover(); }) }, '✓ Resolve'));
+        ? h('button', { class: 'ghost icon', title: 'Reopen this thread', onclick: () => void this.act({ op: 'reopen', id: t.id }) }, icon('refresh-line'), 'Reopen')
+        : h('button', { class: 'ghost icon', title: 'Mark as resolved: hidden from the editor and PDF, kept in the list', onclick: () => void this.act({ op: 'resolve', id: t.id }).then((ok) => { if (ok && inPopover) this.closePopover(); }) }, icon('check-line'), 'Resolve'));
     head.querySelector('.thread-where')!.addEventListener('click', (e) => { e.stopPropagation(); this.opts.reveal(t); });
     const quote = h('div', { class: 'thread-quote', title: t.quote }, t.quote.length > 160 ? `${t.quote.slice(0, 160)}…` : t.quote);
     const messages = t.messages.map((m, i) => {

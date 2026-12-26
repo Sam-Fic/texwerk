@@ -2,6 +2,7 @@ import type * as Y from 'yjs';
 import { chatArray, mentionsName, refLabel, type ChatMessage, type ChatRef } from '@shared/chat.ts';
 import { colorFor } from '@shared/files.ts';
 import { api, formatTime, h, toast } from './ui.ts';
+import { icon } from './icons.ts';
 
 /**
  * The project chat in the browser (the Chat tab). Messages come from the
@@ -47,7 +48,7 @@ export class Chat {
   private readonly list = h('div', { class: 'chat-list' });
   private readonly input = h('textarea', { class: 'reply-box chat-input', rows: '1', placeholder: 'Message… (@ to mention, Enter to send)' });
   private readonly suggest = h('div', { class: 'chat-suggest', hidden: true });
-  private readonly bell = h('button', { class: 'ghost icon chat-bell' });
+  private readonly bell = h('button', { class: 'ghost icon icon-only chat-bell' });
   private messages: ChatMessage[] = [];
   private lastRead = 0;
   private seen = new Set<string>();
@@ -155,7 +156,7 @@ export class Chat {
 
   private renderBell(): void {
     const on = this.notifyOn();
-    this.bell.textContent = on ? '🔔' : '🔕';
+    this.bell.replaceChildren(icon(on ? 'notification-3-line' : 'notification-off-line'));
     this.bell.classList.toggle('on', on);
     this.bell.title = on
       ? 'Notifications on: you get one when you are mentioned while this tab is in the background. Click to turn off.'

@@ -1,4 +1,5 @@
 import { api, confirmDialog, copyText, dialog, h, menu, prompt, toast } from './ui.ts';
+import { icon } from './icons.ts';
 
 /**
  * The projects browser, ported from DeckWerk's deck picker: a file manager
@@ -87,7 +88,7 @@ function pickerRow(tag: 'button' | 'div', name: string, cells: string[]): HTMLEl
 function rowGroup(row: HTMLElement, buttons: HTMLElement[]): HTMLElement {
   const group = h('div', { class: 'picker-row-group' }, row);
   if (buttons.length > 0) {
-    const more = h('button', { class: 'picker-more', title: 'Rename, move, share or delete', 'aria-expanded': 'false' }, '⋯');
+    const more = h('button', { class: 'picker-more', title: 'Rename, move, share or delete', 'aria-label': 'More actions', 'aria-expanded': 'false' }, icon('more-fill', 16));
     more.addEventListener('click', () => more.setAttribute('aria-expanded', String(group.classList.toggle('open'))));
     group.append(more);
   }
@@ -186,7 +187,7 @@ export function showPicker(opts: { me: Me; dismissable: boolean; folder?: string
     const segments = folder ? folder.split('/') : [];
     const crumb = (label: string, path: string, last: boolean) => {
       trail.append(h('button', { class: 'picker-crumb', disabled: last, onclick: () => reopen(path) }, label));
-      if (!last) trail.append(h('span', { class: 'picker-crumb-sep' }, '›'));
+      if (!last) trail.append(h('span', { class: 'picker-crumb-sep' }, icon('arrow-right-s-line', 12)));
     };
     crumb('All projects', '', segments.length === 0);
     segments.forEach((s, i) => crumb(s, segments.slice(0, i + 1).join('/'), i === segments.length - 1));
@@ -303,7 +304,7 @@ export function showPicker(opts: { me: Me; dismissable: boolean; folder?: string
       ];
     });
   };
-  const importBtn = h('button', {}, 'Import… ▾');
+  const importBtn = h('button', {}, h('span', {}, 'Import…'), icon('arrow-down-s-line', 12));
   importBtn.addEventListener('click', () => menu(importBtn, [
     h('button', { onclick: importZip }, 'Project from .zip…'),
     h('button', { onclick: cloneRepo }, 'Clone a git repository…'),
@@ -409,7 +410,7 @@ export function showShareDialog(id: string, me: Me, onSaved?: () => void): void 
             h('option', { value: 'edit', selected: share.role === 'edit' }, ROLE_LABEL.edit),
             h('option', { value: 'view', selected: share.role === 'view' }, ROLE_LABEL.view));
           role.addEventListener('change', () => { share.role = role.value === 'view' ? 'view' : 'edit'; });
-          const remove = h('button', { class: 'ghost icon', title: `Stop sharing with ${share.login}` }, '✕');
+          const remove = h('button', { class: 'ghost icon icon-only', title: `Stop sharing with ${share.login}`, 'aria-label': `Stop sharing with ${share.login}` }, icon('close-line'));
           remove.addEventListener('click', () => { shares.splice(shares.indexOf(share), 1); renderPeople(); });
           people.append(personRow(share.login, h('span', { class: 'share-person-controls' }, role, remove)));
         }

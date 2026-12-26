@@ -7,6 +7,7 @@ import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy } from 'pdf
 import { extensionOf, IMAGE_EXTENSIONS } from '@shared/files.ts';
 import { formatMegabytes, type CompileIssue, type CompileSummary } from '@shared/protocol.ts';
 import { h, withName } from './ui.ts';
+import { icon } from './icons.ts';
 import { applyDelta, PDF_DELTA_TYPE, PDF_HASH_HEADER } from '@shared/pdfDelta.ts';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -969,7 +970,7 @@ export class Viewer {
       tab('chat', 'Chat', this.chatUnread ? h('span', { class: `count${this.chatMentioned ? ' mention' : ''}`, title: this.chatMentioned ? 'Unread, and you were mentioned' : 'Unread messages' }, String(this.chatUnread)) : null),
     ];
     if (this.file) {
-      const close = h('span', { class: 'close', title: 'Close' }, '×');
+      const close = h('span', { class: 'close', title: 'Close' }, icon('close-line', 12));
       close.addEventListener('click', (e) => { e.stopPropagation(); this.opts.onCloseFile(); this.closeFile(); });
       items.push(tab('file', h('span', { class: 'fname' }, this.file.path.split('/').pop()!), close));
     }
@@ -981,27 +982,23 @@ export class Viewer {
     }
     if (this.tab === 'pdf' && this.pdf.loaded) {
       tools.append(
-        h('button', { class: `ghost icon${this.findOpen ? ' on' : ''}`, title: `Search the PDF (${MOD}+F)`, onclick: () => (this.findOpen ? this.closeFind() : this.openFind()) }, '⌕'),
-        h('button', { class: 'ghost icon', title: 'Go to the cursor position in the PDF (Ctrl+Alt+→)', onclick: () => this.opts.onSyncFromCursor() }, '⇢'),
-        h('button', { class: 'ghost icon', title: 'Zoom out', onclick: () => this.pdf.zoom(1 / 1.15) }, '−'),
+        h('button', { class: `ghost icon icon-only${this.findOpen ? ' on' : ''}`, title: `Search the PDF (${MOD}+F)`, 'aria-label': 'Search the PDF', onclick: () => (this.findOpen ? this.closeFind() : this.openFind()) }, icon('search-line')),
+        h('button', { class: 'ghost icon icon-only', title: 'Go to the cursor position in the PDF (Ctrl+Alt+→)', 'aria-label': 'Go to cursor in PDF', onclick: () => this.opts.onSyncFromCursor() }, icon('cursor-line')),
+        h('button', { class: 'ghost icon icon-only', title: 'Zoom out', 'aria-label': 'Zoom out', onclick: () => this.pdf.zoom(1 / 1.15) }, icon('zoom-out-line')),
         h('span', { class: 'zoom' }, this.pdf.fitWidth ? 'fit' : `${Math.round(this.pdf.scale * 100)}%`),
-        h('button', { class: 'ghost icon', title: 'Zoom in', onclick: () => this.pdf.zoom(1.15) }, '+'),
-        h('button', { class: `ghost icon${this.pdf.fitWidth ? ' on' : ''}`, title: 'Fit width', onclick: () => this.pdf.fit() }, '↔'),
+        h('button', { class: 'ghost icon icon-only', title: 'Zoom in', 'aria-label': 'Zoom in', onclick: () => this.pdf.zoom(1.15) }, icon('zoom-in-line')),
+        h('button', { class: `ghost icon icon-only${this.pdf.fitWidth ? ' on' : ''}`, title: 'Fit width', 'aria-label': 'Fit width', onclick: () => this.pdf.fit() }, icon('expand-horizontal-line')),
       );
     }
     if (this.tab === 'pdf') {
       // Pinned to the right end of .tools so zoom % changes never shift it.
-      const icon = h('span', { class: 'fs-icon' });
-      icon.innerHTML = this.pdfFullscreen
-        ? '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4"/></svg>'
-        : '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>';
       tools.append(h('button', {
-        class: `ghost icon pdf-fullscreen-btn${this.pdfFullscreen ? ' on' : ''}`,
+        class: `ghost icon icon-only pdf-fullscreen-btn${this.pdfFullscreen ? ' on' : ''}`,
         title: this.pdfFullscreen ? 'Exit fullscreen PDF (Esc or F)' : 'Fullscreen PDF (F, Esc to exit)',
         'aria-label': this.pdfFullscreen ? 'Exit fullscreen PDF' : 'Fullscreen PDF',
         'aria-pressed': this.pdfFullscreen ? 'true' : 'false',
         onclick: () => this.togglePdfFullscreen(),
-      }, icon));
+      }, icon(this.pdfFullscreen ? 'fullscreen-exit-line' : 'fullscreen-line')));
     }
     if (this.tab === 'log') {
       tools.append(h('button', { class: `ghost icon${this.showRaw ? ' on' : ''}`, onclick: () => { this.showRaw = !this.showRaw; this.render(); } }, 'raw log'));
@@ -1048,9 +1045,9 @@ export class Viewer {
   private readonly findCount = h('span', { class: 'count' });
   private readonly findBar = h('div', { class: 'pdf-find' },
     this.findInput, this.findCount,
-    h('button', { class: 'ghost icon', title: 'Previous (Shift+Enter)', onclick: () => this.stepFind(-1) }, '↑'),
-    h('button', { class: 'ghost icon', title: 'Next (Enter)', onclick: () => this.stepFind(1) }, '↓'),
-    h('button', { class: 'ghost icon', title: 'Close (Esc)', onclick: () => this.closeFind() }, '×'));
+    h('button', { class: 'ghost icon icon-only', title: 'Previous (Shift+Enter)', 'aria-label': 'Previous match', onclick: () => this.stepFind(-1) }, icon('arrow-up-line')),
+    h('button', { class: 'ghost icon icon-only', title: 'Next (Enter)', 'aria-label': 'Next match', onclick: () => this.stepFind(1) }, icon('arrow-down-line')),
+    h('button', { class: 'ghost icon icon-only', title: 'Close (Esc)', 'aria-label': 'Close search', onclick: () => this.closeFind() }, icon('close-line')));
   private findMatches: PdfMatch[] = [];
   private findCurrent = -1;
   private findQuery = '';
