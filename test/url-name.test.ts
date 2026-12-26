@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { consumeUrlName, storedName } from '../src/client/ui.ts';
+import { consumeUrlName, storedName, storeName, withName } from '../src/client/ui.ts';
 
 function withBrowser(initialUrl: string, stored: string | null, run: () => void): string {
   const store = new Map<string, string>();
@@ -75,5 +75,89 @@ test('URL without name parameter is untouched', () => {
   withBrowser(original, null, () => {
     consumeUrlName();
     assert.equal(location.href, original);
+  });
+});
+
+/**
+ * Simulate two ports on the same phone (same host, different origin ports):
+ * each origin gets its own empty localStorage, while host-only cookies are shared.
+ */
+function withTwoPortOrigins(host: string, portA: number, portB: number, run: (port: number) => void): void {
+  const localByPort = new Map<number, Map<string, string>>([[portA, new Map()], [portB, new Map()]]);
+  const cookieJar = new Map<string, string>(); // host-only cookie jar (ignores port)
+  let currentHref = `http://${host}:${portA}/?project=paper`;
+  const localObj = {
+    getItem: (k: string) => {
+      const port = Number(new URL(currentHref).port);
+      return localByPort.get(port)!.get(k) ?? null;
+    },
+    setItem: (k: string, v: string) => {
+      const port = Number(new URL(currentHref).port);
+      localByPort.get(port)!.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      const port = Number(new URL(currentHref).port);
+      localByPort.get(port)!.delete(k);
+    },
+  };
+  const docObj = {
+    get cookie(): string {
+      return [...cookieJar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+    },
+    set cookie(raw: string) {
+      const first = raw.split(';')[0]!;
+      const eq = first.indexOf('=');
+      if (eq < 0) return;
+      cookieJar.set(first.slice(0, eq).trim(), first.slice(eq + 1).trim());
+    },
+  };
+  const g = globalThis as Record<string, unknown>;
+  const saved = { location: g.location, localStorage: g.localStorage, document: g.document };
+  Object.defineProperty(g, 'location', { configurable: true, get: () => new URL(currentHref) });
+  Object.defineProperty(g, 'localStorage', { configurable: true, get: () => localObj });
+  Object.defineProperty(g, 'document', { configurable: true, get: () => docObj });
+  try {
+    currentHref = `http://${host}:${portA}/?project=paper`;
+    run(portA);
+    currentHref = `http://${host}:${portB}/?project=paper`;
+    run(portB);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete g[k];
+      else Object.defineProperty(g, k, { configurable: true, value: v, writable: true });
+    }
+  }
+}
+
+test('typed name survives NeoSetzer share restarting on a different port (same host)', () => {
+  const visited: Array<{ port: number; storedBeforeBoot: string; nameParam: string }> = [];
+  withTwoPortOrigins('192.168.31.50', 41823, 40917, (port) => {
+    const remembered = storedName();
+    visited.push({
+      port,
+      storedBeforeBoot: remembered,
+      nameParam: new URL('http://x' + withName('/ws?project=paper')).searchParams.get('name') ?? '',
+    });
+    if (port === 41823 && !remembered) storeName('手机协作者 Sam');
+  });
+  assert.deepEqual(visited, [
+    { port: 41823, storedBeforeBoot: '', nameParam: '' },
+    { port: 40917, storedBeforeBoot: '手机协作者 Sam', nameParam: '手机协作者 Sam' },
+  ]);
+});
+
+test('localStorage choice still wins over stale cookie and rewrites cleanly', () => {
+  withTwoPortOrigins('192.168.31.50', 41823, 41824, (port) => {
+    if (port === 41823) {
+      storeName('Old Name');
+      localStorage.setItem('texwerk-name', 'New Local');
+      assert.equal(storedName(), 'New Local');
+    } else {
+      // Port B has only the cookie mirror ('Old Name'); new explicit store updates both.
+      assert.equal(storedName(), 'Old Name');
+      storeName('Renamed Device');
+      assert.equal(storedName(), 'Renamed Device');
+      assert.equal(localStorage.getItem('texwerk-name'), 'Renamed Device');
+    }
   });
 });

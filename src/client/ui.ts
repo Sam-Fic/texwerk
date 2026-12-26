@@ -20,13 +20,56 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = 
 // ------------------------------------------------------------- identity
 
 const NAME_KEY = 'texwerk-name';
+const NAME_COOKIE = 'texwerk-name';
+const NAME_MAX_LEN = 60;
+
+/**
+ * Read the display name from a host-only cookie.
+ * Why a cookie in addition to localStorage: browsers scope localStorage to the
+ * full origin (scheme + host + PORT), while NeoSetzer's share server picks a
+ * different free port on many restarts. Per RFC 6265 §8.5 cookies ignore the
+ * port, so the same phone re-opening the share link on another port on the
+ * same host (LAN IP or hostname) still finds its remembered name here.
+ */
+function readNameCookie(): string {
+  try {
+    if (typeof document === 'undefined' || typeof document.cookie !== 'string') return '';
+    for (const part of document.cookie.split(';')) {
+      const eq = part.indexOf('=');
+      if (eq < 0) continue;
+      if (part.slice(0, eq).trim() !== NAME_COOKIE) continue;
+      return decodeURIComponent(part.slice(eq + 1)).trim().slice(0, NAME_MAX_LEN);
+    }
+  } catch { /* cookie blocked or malformed escape */ }
+  return '';
+}
 
 export function storedName(): string {
-  try { return localStorage.getItem(NAME_KEY) ?? ''; } catch { return ''; }
+  try {
+    const local = localStorage.getItem(NAME_KEY) ?? '';
+    if (local.trim()) return local;
+  } catch { /* localStorage unavailable (private mode / new origin) */ }
+  const fromCookie = readNameCookie();
+  if (fromCookie) {
+    try { localStorage.setItem(NAME_KEY, fromCookie); } catch { /* private window */ }
+  }
+  return fromCookie;
 }
 
 export function storeName(name: string): void {
-  try { localStorage.setItem(NAME_KEY, name); } catch { /* private window */ }
+  const clean = (name || '').trim().slice(0, NAME_MAX_LEN);
+  try {
+    if (clean) localStorage.setItem(NAME_KEY, clean);
+    else localStorage.removeItem(NAME_KEY);
+  } catch { /* private window */ }
+  try {
+    if (typeof document !== 'undefined') {
+      // Host-only cookie (no Domain attribute): shared across all ports on this
+      // host. Max-Age one year, SameSite=Lax; value is the plain display name
+      // (the server identity still comes from ?name= via withName).
+      document.cookie = `${NAME_COOKIE}=${encodeURIComponent(clean)}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    }
+  } catch { /* cookie blocked */ }
 }
 
 /**
