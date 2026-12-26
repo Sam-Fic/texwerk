@@ -18,6 +18,8 @@ import type { CommentThread } from '@shared/comments.ts';
 import { api, ApiError, copyText, dialog, h, initials, menu, menuAt, storedName, storeName, toast, withName } from './ui.ts';
 import { showPicker, showShareDialog, type Me } from './picker.ts';
 
+const AI_COLOR = '#e5a50a';
+
 /**
  * The project editor: file tree | code editor | PDF viewer, with live
  * collaboration over one WebSocket. Everyone's caret and selection show in
@@ -59,7 +61,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     showPicker({ me: meInfo, dismissable: true, current: project });
   });
   const compileBtn = h('button', { class: 'primary', title: 'Compile (Ctrl+S / Ctrl+Enter)' },
-    h('span', { class: 'play-glyph' }, '▶'), h('span', { class: 'recompile-word' }, ' Recompile'));
+    h('span', { class: 'play-glyph' }, '▶'), h('span', { class: 'recompile-word' }, 'Recompile'));
   const compileMore = h('button', { class: 'primary', title: 'Compile settings' }, '▾');
   // The compiled PDF's size, and a warning when pages are slow to draw.
   const pdfInfoBtn = h('button', { class: 'pdf-info', hidden: true });
@@ -421,7 +423,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
           const a = target.a;
           const pname = aiPresetName(aiPresets(doc), a.preset) || a.preset || '';
           const title = `AI #${a.number || '?'}${pname ? ` · ${pname}` : ''}${a.comment ? `: ${a.comment}` : ''}`;
-          pins.push({ id: `ai:${a.id}`, page: pos.page, x: spot.x, y: spot.y, width: spot.width, height: spot.height, color: '#e5a50a', title: title.slice(0, 240), kind: 'ai', label: String(a.number || 'AI') });
+          pins.push({ id: `ai:${a.id}`, page: pos.page, x: spot.x, y: spot.y, width: spot.width, height: spot.height, color: AI_COLOR, title: title.slice(0, 240), kind: 'ai', label: String(a.number || 'AI') });
         }
       }
       if (request !== pinsRequest) return;
@@ -448,7 +450,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
 
   if (!access) {
     // A small way to change the typed name without leaving the project.
-    const nameInput = h('input', { value: storedName(), spellcheck: 'false' });
+    const nameInput = h('input', { class: 'statusbar-name', value: storedName(), spellcheck: 'false' });
     const rename = () => {
       const v = nameInput.value.trim();
       if (!v || v === storedName()) return;
@@ -457,7 +459,6 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     };
     nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') rename(); });
     statusbar.insertBefore(h('span', {}, 'you: ', nameInput), statusCursor);
-    nameInput.style.cssText = 'width:120px;padding:0 5px;height:18px;font-size:11px';
   }
 
   // ------------------------------------------------------------ connection
@@ -693,7 +694,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
       editorHead.replaceChildren(
         h('span', { class: 'label' }, 'Editor'),
         h('span', { class: 'path' }, path),
-        isMain ? h('span', { class: 'main-badge', style: 'color:var(--yellow);font-size:9.5px' }, 'MAIN') : '',
+        isMain ? h('span', { class: 'main-badge' }, 'MAIN') : '',
         h('span', { class: 'spacer' }),
         authorsLegend,
         authorsBtn,
@@ -801,7 +802,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     window.clearTimeout(compileLabelTimer);
     const shownFor = Date.now() - compileClickedAt;
     if (running || shownFor < 700) {
-      compileBtn.replaceChildren(h('span', { class: 'play-glyph' }, '…'), h('span', { class: 'recompile-word' }, ' Compiling'));
+      compileBtn.replaceChildren(h('span', { class: 'play-glyph' }, '…'), h('span', { class: 'recompile-word' }, 'Compiling'));
       compileBtn.classList.add('busy');
       if (!running) compileLabelTimer = window.setTimeout(() => setCompile(summary), 700 - shownFor);
       if (!running) return;
@@ -809,7 +810,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
       const deny = externalCompileUi() && hostControl?.webCompile === 'deny';
       compileBtn.replaceChildren(
         h('span', { class: 'play-glyph' }, deny ? '⊘' : '▶'),
-        h('span', { class: 'recompile-word' }, externalCompileUi() ? (deny ? ' Host Controlled' : ' Request Compile') : ' Recompile'));
+        h('span', { class: 'recompile-word' }, externalCompileUi() ? (deny ? 'Host Controlled' : 'Request Compile') : 'Recompile'));
       compileBtn.classList.remove('busy');
     }
     compileBtn.disabled = externalCompileUi() && hostControl?.webCompile === 'deny';

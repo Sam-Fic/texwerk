@@ -29,7 +29,6 @@ export interface AiAnnotationsOptions {
 }
 
 const SHOW_KEY = 'texwerk-show-ai-annotations';
-const AI_COLOR = '#e5a50a';
 
 export class AiAnnotationsPanel {
   readonly panel = h('div', { class: 'comments-view ai-view' });
@@ -416,7 +415,7 @@ export class AiAnnotationsPanel {
       }
       const card = a.id === this.editingId
         ? h('div', { class: 'thread-card ai-card editing', 'data-ai-id': a.id }, ...this.editBody(a))
-        : h('div', { class: `thread-card ai-card${a.sent ? ' ai-sent' : ''}${a.id === this.selected ? ' selected' : ''}`, 'data-ai-id': a.id, style: a.sent ? '' : `--ai-c:${AI_COLOR}` }, ...this.itemBody(a, false));
+        : h('div', { class: `thread-card ai-card${a.sent ? ' ai-sent' : ''}${a.id === this.selected ? ' selected' : ''}`, 'data-ai-id': a.id }, ...this.itemBody(a, false));
       card.addEventListener('click', (e) => {
         if ((e.target as HTMLElement).closest('button, textarea, select, a')) return;
         this.select(a.id);

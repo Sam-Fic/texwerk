@@ -48,7 +48,7 @@ function askName(app: HTMLElement): Promise<void> {
     };
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
     app.replaceChildren(h('div', { class: 'name-page' },
-      h('div', { class: 'dialog name-dialog', style: 'margin:80px auto' },
+      h('div', { class: 'dialog name-dialog' },
         h('h2', {}, 'Who are you?'),
         h('p', { class: 'muted' }, 'Collaborators see this name next to your cursor and in the history.'),
         input,
