@@ -531,6 +531,26 @@ code { color: var(--cyan); }
 .viewer-tabs .tools .zoom { min-width: 44px; color: var(--dim); text-align: center; font-size: 11px; }
 
 .viewer-body { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #0f0f15; }
+
+/* Fullscreen PDF: the viewer pane itself covers the window (or the native
+   fullscreen screen). Kept below .backdrop (1000), .menu (1100), comment
+   popovers (1150) and toasts (1200) so overlays still open above it. */
+.viewer-pane.pdf-fullscreen {
+  display: flex !important;
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  width: 100vw;
+  height: var(--app-h, 100dvh);
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+  background: var(--bg);
+}
+html.pdf-fullscreen-open, html.pdf-fullscreen-open body { overflow: hidden; overscroll-behavior: none; }
+.viewer-tabs .tools .pdf-fullscreen-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; }
+.viewer-tabs .tools .fs-icon { display: inline-flex; line-height: 0; }
 .pdf-scroll { position: absolute; inset: 0; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; touch-action: pan-x pan-y; }
 .pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 12px; min-width: fit-content; }
 .pdf-page { position: relative; flex: none; background: #fff; box-shadow: 0 2px 10px rgb(0 0 0 / 50%); }

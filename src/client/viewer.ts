@@ -14,6 +14,21 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
 
 /**
+ * Native browser fullscreen binds iOS/iPadOS's swipe-down-to-exit gesture, which
+ * steals vertical PDF scrolls. On those devices we only use the CSS fixed-pane
+ * fullscreen (no native Fullscreen API, no Safari overlay close button). iPadOS
+ * desktop UA reports Macintosh + multi-touch, so check both signals.
+ */
+export function shouldUseNativePdfFullscreen(
+  nav: Pick<Navigator, 'userAgent' | 'platform' | 'maxTouchPoints'> = navigator,
+): boolean {
+  const ua = nav.userAgent || '';
+  if (/iPad|iPhone|iPod/i.test(ua)) return false;
+  if (/Macintosh/i.test(ua) && (nav.maxTouchPoints || 0) > 1) return false;
+  return true;
+}
+
+/**
  * The right-hand pane: the compiled PDF by default, the compile log, or the
  * file picked in the tree (images and PDFs rendered, anything else offered
  * as a download). The PDF keeps its scroll position across recompiles and
@@ -713,10 +728,24 @@ export class Viewer {
   private pdfLoad: { loaded: number; total: number } | null = null;
   /** The newest PDF could not be loaded, and no older one is showing. */
   private pdfFailed = false;
+  /** Full-window PDF mode; also requests native browser fullscreen when allowed. */
+  private pdfFullscreen = false;
+  private nativeFsOwned = false;
 
   constructor(opts: ViewerOptions) {
     this.opts = opts;
     this.root.append(this.tabs, this.body);
+    // When native fullscreen ends (browser Esc, F11, screen lock, etc.), leave
+    // our fixed-position PDF fullscreen too so the two never disagree. Also
+    // marks native ownership once an async requestFullscreen() resolves.
+    document.addEventListener('fullscreenchange', () => {
+      if (document.fullscreenElement) {
+        if (this.pdfFullscreen) this.nativeFsOwned = true;
+      } else if (this.nativeFsOwned) {
+        this.nativeFsOwned = false;
+        if (this.pdfFullscreen) this.applyPdfFullscreen(false);
+      }
+    });
     this.pdf.onZoom = () => this.renderTabs();
     this.pdf.onDoubleClick = (page, x, y, clientX, clientY) => {
       const figure = this.opts.onFigureDoubleClick ? this.pdf.figureAt(page, x, y) : null;
@@ -859,6 +888,47 @@ export class Viewer {
     if (changed) this.opts.onTabChange?.(tab);
   }
 
+  get isPdfFullscreen(): boolean {
+    return this.pdfFullscreen;
+  }
+
+  togglePdfFullscreen(): void {
+    this.setPdfFullscreen(!this.pdfFullscreen);
+  }
+
+  setPdfFullscreen(on: boolean): void {
+    if (on && this.tab !== 'pdf') this.showTab('pdf');
+    if (this.pdfFullscreen === on) return;
+    this.applyPdfFullscreen(on);
+  }
+
+  private applyPdfFullscreen(on: boolean): void {
+    this.pdfFullscreen = on;
+    this.root.classList.toggle('pdf-fullscreen', on);
+    document.documentElement.classList.toggle('pdf-fullscreen-open', on);
+    if (on) {
+      this.nativeFsOwned = false;
+      try {
+        // Best effort: iframes without allowfullscreen may refuse this promise;
+        // the fixed-position layout still fills the viewport. Skip native
+        // fullscreen on iOS/iPadOS: Safari hijacks swipe-down to exit fullscreen,
+        // which conflicts with scrolling a PDF vertically (and adds a floating
+        // close button over our tab bar).
+        if (!shouldUseNativePdfFullscreen()) return;
+        const pending = document.documentElement.requestFullscreen?.();
+        if (pending) {
+          void pending.then(() => {
+            if (this.pdfFullscreen && document.fullscreenElement) this.nativeFsOwned = true;
+          }).catch(() => {});
+        }
+      } catch { /* requestFullscreen can throw synchronously on old WebKit */ }
+    } else if (document.fullscreenElement) {
+      this.nativeFsOwned = false;
+      void document.exitFullscreen().catch(() => {});
+    }
+    this.renderTabs();
+  }
+
   get viewingFile(): string | null {
     return this.tab === 'file' ? this.file?.path ?? null : null;
   }
@@ -919,6 +989,20 @@ export class Viewer {
         h('button', { class: `ghost icon${this.pdf.fitWidth ? ' on' : ''}`, title: 'Fit width', onclick: () => this.pdf.fit() }, '↔'),
       );
     }
+    if (this.tab === 'pdf') {
+      // Pinned to the right end of .tools so zoom % changes never shift it.
+      const icon = h('span', { class: 'fs-icon' });
+      icon.innerHTML = this.pdfFullscreen
+        ? '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4"/></svg>'
+        : '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>';
+      tools.append(h('button', {
+        class: `ghost icon pdf-fullscreen-btn${this.pdfFullscreen ? ' on' : ''}`,
+        title: this.pdfFullscreen ? 'Exit fullscreen PDF (Esc or F)' : 'Fullscreen PDF (F, Esc to exit)',
+        'aria-label': this.pdfFullscreen ? 'Exit fullscreen PDF' : 'Fullscreen PDF',
+        'aria-pressed': this.pdfFullscreen ? 'true' : 'false',
+        onclick: () => this.togglePdfFullscreen(),
+      }, icon));
+    }
     if (this.tab === 'log') {
       tools.append(h('button', { class: `ghost icon${this.showRaw ? ' on' : ''}`, onclick: () => { this.showRaw = !this.showRaw; this.render(); } }, 'raw log'));
     }
@@ -926,6 +1010,9 @@ export class Viewer {
   }
 
   render(): void {
+    // Fullscreen wraps the PDF itself; leaving for Log/Comments/File returns
+    // to the normal layout with the requested tab already selected.
+    if (this.pdfFullscreen && this.tab !== 'pdf') this.setPdfFullscreen(false);
     this.renderTabs();
     const content: Node[] = [];
     if (this.tab === 'pdf') {

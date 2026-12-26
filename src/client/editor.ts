@@ -1230,6 +1230,19 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
       if (lastPane === 'viewer' && viewer.pdfLoaded) { e.preventDefault(); viewer.openFind(); }
       else if (current) { e.preventDefault(); current.openSearch(); }
     }
+    // Fullscreen PDF: Esc exits (inner popups/menus/dialogs keep their own Esc
+    // first via stopPropagation/preventDefault); bare F toggles from the viewer.
+    if (e.key === 'Escape' && viewer.isPdfFullscreen && !e.defaultPrevented
+      && !document.querySelector('.backdrop, .menu, .comment-popover, .ai-popover')) {
+      e.preventDefault();
+      viewer.setPdfFullscreen(false);
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f' && !e.defaultPrevented
+      && (viewer.isPdfFullscreen || (lastPane === 'viewer' && viewer.activeTab === 'pdf'))
+      && (!(e.target instanceof Element) || !e.target.closest('input, textarea, select, [contenteditable="true"], .cm-editor'))) {
+      e.preventDefault();
+      viewer.togglePdfFullscreen();
+    }
   });
   let lastPane: 'editor' | 'viewer' = 'editor';
   document.addEventListener('pointerdown', (e) => {
