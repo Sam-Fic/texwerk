@@ -318,6 +318,10 @@ export interface CodeEditorOptions {
   onAiAnnotate?: (from: number, to: number, rect: DOMRect) => void;
   /** Open a NeoSetzer AI annotation by id. */
   onOpenAiAnnotation?: (id: string, rect: DOMRect) => void;
+  /** Restore the caret and scroll position from a previous visit (refresh). */
+  restore?: { anchor: number; scrollTop: number };
+  /** Remember the caret and scroll position for the next visit. */
+  onViewState?: (anchor: number, scrollTop: number) => void;
 }
 
 /** Wrap each selection in `cmd{…}`, or insert `cmd{}` with the caret inside. */
@@ -341,6 +345,7 @@ export class CodeEditor {
   private readonly vimMode = new Compartment();
   private readonly spellMode = new Compartment();
   private readonly prose: boolean;
+  private readonly flushState: () => void;
 
   constructor(parent: HTMLElement, opts: CodeEditorOptions) {
     this.path = opts.path;
@@ -356,6 +361,16 @@ export class CodeEditor {
           ]),
         ]
       : [];
+    let saveTimer = 0;
+    const scheduleSave = () => {
+      if (!opts.onViewState) return;
+      window.clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(() => opts.onViewState!(this.view.state.selection.main.head, this.view.scrollDOM.scrollTop), 120);
+    };
+    this.flushState = () => {
+      window.clearTimeout(saveTimer);
+      if (opts.onViewState) opts.onViewState(this.view.state.selection.main.head, this.view.scrollDOM.scrollTop);
+    };
     const state = EditorState.create({
       doc: opts.ytext.toString(),
       extensions: [
@@ -426,12 +441,24 @@ export class CodeEditor {
             const head = update.state.selection.main.head;
             const line = update.state.doc.lineAt(head);
             opts.onCursor(line.number, head - line.from + 1);
+            if (update.selectionSet) scheduleSave();
           }
         }),
         EditorView.theme({}, { dark: true }),
       ],
     });
     this.view = new EditorView({ state, parent });
+    if (opts.restore) {
+      const anchor = Math.max(0, Math.min(opts.restore.anchor, this.view.state.doc.length));
+      const top = Math.max(0, opts.restore.scrollTop);
+      this.view.dispatch({ selection: { anchor } });
+      this.view.scrollDOM.scrollTop = top;
+      // CodeMirror finishes measuring after the first frame; keep the restored place.
+      requestAnimationFrame(() => {
+        if (this.view.scrollDOM.isConnected) this.view.scrollDOM.scrollTop = top;
+      });
+    }
+    this.view.scrollDOM.addEventListener('scroll', scheduleSave, { passive: true });
     vimSave.set(this.view, opts.onCompile);
     this.onComment = opts.onComment;
     // Gutter markers sit outside the content DOM that CodeMirror's own
@@ -535,7 +562,18 @@ export class CodeEditor {
     this.view.dispatch({ effects: [EditorView.scrollIntoView(clamped, { y: 'center' }), flashEffect.of(line)] });
   }
 
+  /** Current caret offset and scroll position, for saving across a refresh. */
+  viewState(): { anchor: number; scrollTop: number } {
+    return { anchor: this.view.state.selection.main.head, scrollTop: this.view.scrollDOM.scrollTop };
+  }
+
+  /** Write the current caret/scroll position immediately (e.g. before unload). */
+  flushViewState(): void {
+    this.flushState();
+  }
+
   destroy(): void {
+    this.flushState();
     this.view.destroy();
     this.undo.destroy();
   }

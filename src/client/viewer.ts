@@ -220,6 +220,10 @@ class PdfView {
   scale = 1;
   fitWidth = true;
   private loadToken = 0;
+  /** A position from a previous visit, applied to the next PDF that loads. */
+  private restorePos: { page: number; frac: number; left?: number } | null = null;
+  /** Called when scrolling settles, with the page/offset at the top of the view. */
+  onPosition: ((pos: { page: number; frac: number; left: number }) => void) | null = null;
   /** The last load that reached the screen: PDF.js reading the file and its pages, then drawing the pages in view. */
   lastLoad: { parseMs: number; drawMs: number; pages: number } | null = null;
   onZoom: (() => void) | null = null;
@@ -550,10 +554,12 @@ class PdfView {
     // finger lifts and the momentum settles, then fill in what is near the view.
     this.scroll.addEventListener('scroll', () => {
       this.scrolling = true;
+      const pos = this.position();
       window.clearTimeout(this.scrollIdleTimer);
       this.scrollIdleTimer = window.setTimeout(() => {
         this.scrolling = false;
         this.renderNearView();
+        if (pos) this.onPosition?.(pos);
       }, 120);
     }, { passive: true });
     // Observe border-box so a scrollbar appearing/disappearing cannot trigger a resize loop.
@@ -737,6 +743,7 @@ class PdfView {
     // Keep the reader's place: same relative scroll position in the new PDF.
     const ratioY = this.scroll.scrollHeight > 0 ? this.scroll.scrollTop / this.scroll.scrollHeight : 0;
     const ratioX = this.scroll.scrollLeft;
+    const restore = this.restorePos;
     const old = this.task;
     this.observer.disconnect();
     this.doc = doc;
@@ -750,19 +757,63 @@ class PdfView {
     window.clearTimeout(this.scrollIdleTimer);
     this.scrolling = false;
     const parsed = performance.now();
-    const firstVisible = Math.floor(ratioY * pages.length);
+    const firstVisible = restore ? Math.max(0, Math.min(restore.page, pages.length - 1)) : Math.floor(ratioY * pages.length);
     await Promise.all([firstVisible, firstVisible + 1].filter((i) => i < pages.length).map((i) => this.renderPage(i)));
     if (token !== this.loadToken) return false;
     this.lastLoad = { parseMs: parsed - started, drawMs: performance.now() - parsed, pages: pages.length };
     this.pagesEl.replaceChildren(...pages.map((p) => p.el));
-    this.scroll.scrollTop = ratioY * this.scroll.scrollHeight;
-    this.scroll.scrollLeft = ratioX;
+    if (restore) {
+      if (this.applyRestorePosition(restore)) this.restorePos = null;
+    } else {
+      this.scroll.scrollTop = ratioY * this.scroll.scrollHeight;
+      this.scroll.scrollLeft = ratioX;
+    }
     for (const p of pages) this.observer.observe(p.el);
     void old?.destroy();
     this.found = [];
     this.drawPins();
     this.onZoom?.();
     return true;
+  }
+
+  /** The page/offset currently at the top of the view, for remembering across a refresh. */
+  position(): { page: number; frac: number; left: number } | null {
+    if (!this.pages.length || !this.scroll.isConnected || this.scroll.clientHeight <= 0) return null;
+    const y = this.scroll.scrollTop;
+    for (let i = 0; i < this.pages.length; i++) {
+      const el = this.pages[i].el;
+      const top = el.offsetTop;
+      const h = el.offsetHeight;
+      if (y < top + h || i === this.pages.length - 1) {
+        return { page: i, frac: h > 0 ? Math.max(0, Math.min(1, (y - top) / h)) : 0, left: this.scroll.scrollLeft };
+      }
+    }
+    return null;
+  }
+
+  /** Remember where the reader was; the next PDF that loads starts there. */
+  setRestorePosition(pos: { page: number; frac: number; left?: number }): void {
+    this.restorePos = pos;
+  }
+
+  private applyRestorePosition(restore: { page: number; frac: number; left?: number }): boolean {
+    if (!this.scroll.isConnected || this.scroll.clientHeight <= 0) return false;
+    const i = Math.max(0, Math.min(restore.page, this.pages.length - 1));
+    const el = this.pages[i]?.el;
+    if (!el || el.offsetHeight <= 0) return false;
+    this.scroll.scrollTop = el.offsetTop + restore.frac * el.offsetHeight;
+    this.scroll.scrollLeft = restore.left ?? 0;
+    return true;
+  }
+
+  /** Fit-width is recomputed once the scroll view is visible, before restoring a saved position. */
+  syncFitScale(): void {
+    if (this.fitWidth && this.doc) this.applyScale(this.fitScale());
+  }
+
+  /** Apply a saved position once the PDF scroll view is actually on screen. */
+  applyPendingRestore(): void {
+    if (this.restorePos && this.applyRestorePosition(this.restorePos)) this.restorePos = null;
   }
 
   clear(): void {
@@ -999,6 +1050,28 @@ export class Viewer {
   noteCompileClicked(name: string): void {
     this.clicked = { name, at: performance.now() };
   }
+
+  private pdfPosKey(): string {
+    return `texwerk-pdf-pos:${this.opts.project()}`;
+  }
+
+  private savePdfPosition(pos = this.pdf.position()): void {
+    if (!pos) return;
+    try { localStorage.setItem(this.pdfPosKey(), JSON.stringify(pos)); } catch { /* private mode */ }
+  }
+
+  private loadPdfPosition(): void {
+    try {
+      const raw = JSON.parse(localStorage.getItem(this.pdfPosKey()) ?? 'null') as { page?: unknown; frac?: unknown; left?: unknown } | null;
+      if (raw && typeof raw.page === 'number' && typeof raw.frac === 'number' && Number.isFinite(raw.page) && Number.isFinite(raw.frac)) {
+        this.pdf.setRestorePosition({
+          page: Math.max(0, Math.floor(raw.page)),
+          frac: Math.max(0, Math.min(1, raw.frac)),
+          left: typeof raw.left === 'number' && Number.isFinite(raw.left) ? Math.max(0, raw.left) : 0,
+        });
+      }
+    } catch { /* private mode or bad JSON */ }
+  }
   /** The newest PDF downloaded, so the next compile only needs to send what changed. */
   private have: PdfBytes | null = null;
   private commentsPanel: HTMLElement | null = null;
@@ -1030,6 +1103,10 @@ export class Viewer {
         if (this.pdfFullscreen) this.applyPdfFullscreen(false);
       }
     });
+    this.loadPdfPosition();
+    this.pdf.onPosition = (pos) => this.savePdfPosition(pos);
+    window.addEventListener('pagehide', () => this.savePdfPosition());
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') this.savePdfPosition(); });
     this.pdf.onZoom = () => this.renderTabs();
     this.pdf.onDoubleClick = (page, x, y, clientX, clientY) => {
       const figure = this.opts.onFigureDoubleClick ? this.pdf.figureAt(page, x, y) : null;
@@ -1319,6 +1396,10 @@ export class Viewer {
     // Keep the PDF element alive (and scrolled) while other tabs show.
     for (const child of [...this.body.children]) if (!content.includes(child)) child.remove();
     for (const node of content) if (node.parentNode !== this.body) this.body.append(node);
+    if (this.tab === 'pdf' && this.pdf.loaded) {
+      this.pdf.syncFitScale();
+      this.pdf.applyPendingRestore();
+    }
   }
 
   // ------------------------------------------------------------ search
