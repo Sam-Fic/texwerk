@@ -282,12 +282,14 @@
 ### 3.1 顶栏与状态栏
 
 - 顶栏高 `--toolbar-h`（32px），左右内边距 8px，间距 8px；所有按钮 24px 高。
-- 移动端顶栏只保留品牌、面板切换、项目名、编译按钮组和 `⋯`（More actions）按钮；History、Label version、Git…、Agent…、Share…、PDF size & speed…、Download… 全部收进 `⋯` 菜单，保证桌面端所有入口在手机端仍可达。
+- 移动端顶栏只保留品牌、面板切换、项目名、编译按钮组和 `⋯`（More actions）按钮；People（协作者）、History、Label version、Git…、Agent…、Share…、PDF size & speed…、Download… 全部收进 `⋯` 菜单，保证桌面端所有入口在手机端仍可达。
 - 品牌字 12px / 700 / `.06em` / `--accent`。
 - 项目标题 12px / 600；可重命名时悬停显示线框，点击打开标准重命名弹窗（输入框 + Cancel / Rename），不在工具栏内嵌编辑输入框。
 - 编译按钮与下拉按钮为同一组，等高、拼接处无重复左边框。
 - 在线头像 24px × 24px 方形（与工具栏按钮同高）；`me` 用 outline 标记；agent 使用相同方形轮廓与 Remix `robot-2-line` 图标。
+- 移动端协作者头像收进顶栏 `⋯` 菜单的 People 区：每行 24px 头像 + 名字 + 当前文件，名字优先完整显示（仅超长时省略），文件地址占用剩余宽度并优先省略；点击后跳转到该协作者光标并自动切到编辑器；有协作者在线时 `⋯` 按钮右上角显示 `--dot` 绿色方块提示。
 - 状态栏高 `--statusbar-h`（32px），字号 12px，颜色 `--dim`，间距 8px。
+- 移动端状态栏按优先级收缩：隐藏 `you:` 标签（名字输入框缩为 60px）和占位 spacer（用 `margin-left: auto` 右对齐），编译状态改用短文案（`compiled HH:MM` / `up to date HH:MM`，24 小时制），连接与编译信息过长时省略，光标 `Ln X, Col Y` 与名字输入框始终完整显示；≤340px 时连接状态只保留状态点。
 - 状态点统一 `--dot`（8px）方块。
 - 状态栏内名字输入框高 24px（`--control-h`），字号 12px。
 
@@ -339,6 +341,7 @@
 - 搜索条内输入框与按钮同高 24px；计数 11px。
 - 评论图钉 / AI 图钉使用 `--radius-marker`，不参与 24px 控件高度约束（`min-height: 0`）。
 - 空状态标题 13px / `--dim`；重试按钮间距 8px。
+- 位置记忆：源码按项目 + 文件在 `localStorage` 记录光标偏移与滚动位置（`texwerk-pos:<project>:<file>`），切文件时保存、刷新后恢复；编译 PDF 按项目记录视口顶部页号与页内比例（`texwerk-pdf-pos:<project>`），在 fit-width 布局稳定后恢复。SyncTeX、评论、日志等显式跳转优先于恢复；写入做 120ms 防抖，并在 `pagehide` / 页面隐藏时立即落盘。
 
 ### 3.7 Toast 与遮罩
 

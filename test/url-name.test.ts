@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { consumeUrlName, storedName, storeName, withName } from '../src/client/ui.ts';
+import { consumeUrlName, deviceId, storedName, storeName, withName } from '../src/client/ui.ts';
 
 function withBrowser(initialUrl: string, stored: string | null, run: () => void): string {
   const store = new Map<string, string>();
@@ -158,6 +158,22 @@ test('localStorage choice still wins over stale cookie and rewrites cleanly', ()
       storeName('Renamed Device');
       assert.equal(storedName(), 'Renamed Device');
       assert.equal(localStorage.getItem('texwerk-name'), 'Renamed Device');
+    }
+  });
+});
+
+test('deviceId is generated once and shared across ports via host-only cookie', () => {
+  let first = '';
+  withTwoPortOrigins('192.168.31.50', 41823, 40917, (port) => {
+    const id = deviceId();
+    assert.match(id, /^[A-Za-z0-9_-]{8,80}$/);
+    assert.equal(deviceId(), id, 'repeated calls return stable id');
+    if (port === 41823) {
+      first = id;
+      assert.equal(localStorage.getItem('texwerk-device-id'), id);
+    } else {
+      assert.equal(id, first, 'port B adopts cookie deviceId into empty localStorage');
+      assert.equal(localStorage.getItem('texwerk-device-id'), id);
     }
   });
 });

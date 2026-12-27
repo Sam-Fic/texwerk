@@ -3,6 +3,7 @@ import { extensionOf, IMAGE_EXTENSIONS } from '@shared/files.ts';
 import type { BinInfo } from '@shared/protocol.ts';
 import { api, confirmDialog, dialog, h, menuAt, prompt, toast, upload, withName } from './ui.ts';
 import { icon } from './icons.ts';
+import type { PresenceFileDot } from './presence.ts';
 
 /**
  * The file browser on the left, Overleaf-style: folders, files, the main
@@ -51,7 +52,7 @@ export class FileTree {
   private readonly collapsed = new Set<string>();
   selected: string | null = null;
   viewing: string | null = null;
-  private presence = new Map<string, string[]>();
+  private presence = new Map<string, PresenceFileDot[]>();
   private renaming: string | null = null;
   private renderQueued = false;
   private readOnly = false;
@@ -94,7 +95,7 @@ export class FileTree {
     this.render();
   }
 
-  setPresence(byFile: Map<string, string[]>): void {
+  setPresence(byFile: Map<string, PresenceFileDot[]>): void {
     this.presence = byFile;
     this.queueRender();
   }
@@ -196,8 +197,8 @@ export class FileTree {
     }
     if (node.path === main) row.append(h('span', { class: 'main-badge', title: 'Main document' }, 'MAIN'));
     if (people.length) {
-      const dots = h('span', { class: 'dots', title: people.map((p) => p.split('|')[0]).join(', ') });
-      for (const p of people.slice(0, 4)) dots.append(h('span', { style: `background:${p.split('|')[1]}` }));
+      const dots = h('span', { class: 'dots', title: people.map((p) => p.name).join(', ') });
+      for (const p of people.slice(0, 4)) dots.append(h('span', { style: `background:${p.color}` }));
       row.append(dots);
     }
     const more = h('button', { class: 'ghost icon-only', title: 'More', 'aria-label': 'More' }, icon('more-fill'));

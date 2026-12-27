@@ -15,7 +15,8 @@ import { authorRuns } from '@shared/provenance.ts';
 import { findInclude, graphicsPaths, resolveGraphic } from '@shared/figures.ts';
 import type { AuthorInfo } from '@shared/protocol.ts';
 import type { CommentThread } from '@shared/comments.ts';
-import { api, ApiError, copyText, dialog, h, initials, menu, menuAt, prompt, storedName, storeName, toast, toggleMenu, withName } from './ui.ts';
+import { api, ApiError, copyText, deviceId, dialog, h, initials, menu, menuAt, prompt, storedName, storeName, toast, toggleMenu, withName } from './ui.ts';
+import { buildPresenceSummary } from './presence.ts';
 import { showPicker, showShareDialog, type Me } from './picker.ts';
 import { icon } from './icons.ts';
 
@@ -28,7 +29,7 @@ const AI_COLOR = '#e5a50a';
  */
 
 interface PeerState {
-  user?: { name: string; color: string; colorLight: string; agent?: boolean };
+  user?: { name: string; color: string; colorLight: string; agent?: boolean; device?: string };
   file?: string | null;
   cursor?: unknown;
 }
@@ -46,6 +47,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   const dirs = doc.getMap<boolean>('dirs');
   const awareness = new Awareness(doc);
   let me: Identity = { login: '', name: storedName() || 'Anonymous', color: colorFor(storedName()) };
+  const myDeviceId = deviceId();
   let settings: ProjectSettings = { mainFile: '', engine: 'pdflatex', autoCompile: true };
   let compile: CompileSummary | null = null;
   let hostControl: HostControlInfo | null = null;
@@ -55,6 +57,8 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
 
   // ------------------------------------------------------------ chrome
   const presenceEl = h('div', { class: 'presence' });
+  type PresenceEntry = { isMe: boolean; user: NonNullable<PeerState['user']>; agent: boolean; files: string; active?: PeerState };
+  let presencePeople: PresenceEntry[] = [];
   const brand = h('a', { class: 'brand', href: './', title: 'All projects' }, icon('arrow-left-s-line'), h('span', {}, 'TEXWERK'));
   brand.addEventListener('click', (e) => {
     if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
@@ -126,10 +130,10 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     h('span', { class: 'sep' }),
     historyBtn, labelBtn, gitBtn, agentBtn, ...(access ? [shareBtn] : []), downloadBtn, paneToggle, moreBtn);
 
-  const statusConn = h('span', {}, h('span', { class: 'dot' }), 'connecting');
-  const statusCompile = h('span', {});
-  const statusBusy = h('span', { class: 'busy' });
-  const statusCursor = h('span', {});
+  const statusConn = h('span', { class: 'status-conn' }, h('span', { class: 'dot' }), h('span', { class: 'status-conn-label' }, 'connecting'));
+  const statusCompile = h('span', { class: 'status-compile' });
+  const statusBusy = h('span', { class: 'busy status-busy' });
+  const statusCursor = h('span', { class: 'status-cursor' });
   const statusbar = h('div', { class: 'statusbar' }, statusConn, statusCompile, statusBusy, h('span', { class: 'spacer' }), statusCursor);
 
   const setStatus = (text: string | null) => { statusBusy.textContent = text ?? ''; };
@@ -453,7 +457,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
 
   if (!access) {
     // A small way to change the typed name without leaving the project.
-    const nameInput = h('input', { class: 'statusbar-name', value: storedName(), spellcheck: 'false' });
+    const nameInput = h('input', { class: 'statusbar-name', value: storedName(), spellcheck: 'false', title: 'Your name', 'aria-label': 'Your name' });
     const rename = () => {
       const v = nameInput.value.trim();
       if (!v || v === storedName()) return;
@@ -461,7 +465,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
       location.reload();
     };
     nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') rename(); });
-    statusbar.insertBefore(h('span', {}, 'you: ', nameInput), statusCursor);
+    statusbar.insertBefore(h('span', { class: 'status-name-wrap' }, h('span', { class: 'status-name-label' }, 'you: '), nameInput), statusCursor);
   }
 
   // ------------------------------------------------------------ connection
@@ -480,7 +484,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     awareness,
     onStatus: (status, detail) => {
       const dot = status === 'connected' ? 'ok' : status === 'connecting' ? 'warn' : 'bad';
-      statusConn.replaceChildren(h('span', { class: `dot ${dot}` }), status === 'connected' ? 'live' : status === 'connecting' ? 'connecting…' : `offline${detail ? ` — ${detail}` : ' — reconnecting'}`);
+      statusConn.replaceChildren(h('span', { class: `dot ${dot}` }), h('span', { class: 'status-conn-label' }, status === 'connected' ? 'live' : status === 'connecting' ? 'connecting…' : `offline${detail ? ` — ${detail}` : ' — reconnecting'}`));
     },
     onSynced: () => {
       if (synced) return;
@@ -502,7 +506,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     // The server restarted and reloaded the project: this tab's copy belongs
     // to the old document. Start over from the server's.
     onReset: () => {
-      statusConn.replaceChildren(h('span', { class: 'dot warn' }), 'server restarted — reloading…');
+      statusConn.replaceChildren(h('span', { class: 'dot warn' }), h('span', { class: 'status-conn-label' }, 'server restarted — reloading…'));
       setTimeout(() => location.reload(), 600);
     },
   });
@@ -517,7 +521,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
         readOnly = event.readOnly;
         applyReadOnly();
       }
-      awareness.setLocalStateField('user', { name: me.name, color: me.color, colorLight: `${me.color}33` });
+      awareness.setLocalStateField('user', { name: me.name, color: me.color, colorLight: `${me.color}33`, device: myDeviceId });
       setCompile(event.compile);
       void api<{ compile: CompileSummary; output: string; log: string }>('GET', `/api/compile?project=${encodeURIComponent(project)}`)
         .then((r) => viewer.setCompile(r.compile, r.output, r.log));
@@ -626,6 +630,23 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     tree.select(null);
   }
 
+  type SavedView = { anchor: number; scrollTop: number };
+  const posKey = (path: string) => `texwerk-pos:${project}:${path}`;
+  function loadViewState(path: string): SavedView | undefined {
+    try {
+      const raw = JSON.parse(localStorage.getItem(posKey(path)) ?? 'null') as Partial<SavedView> | null;
+      if (raw && typeof raw.anchor === 'number' && typeof raw.scrollTop === 'number' && Number.isFinite(raw.anchor) && Number.isFinite(raw.scrollTop)) {
+        return { anchor: raw.anchor, scrollTop: raw.scrollTop };
+      }
+    } catch { /* private mode or bad JSON */ }
+    return undefined;
+  }
+  function saveViewState(path: string, anchor: number, scrollTop: number): void {
+    try { localStorage.setItem(posKey(path), JSON.stringify({ anchor, scrollTop })); } catch { /* private mode */ }
+  }
+  window.addEventListener('pagehide', () => current?.flushViewState());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') current?.flushViewState(); });
+
   function openFile(path: string, line?: number, column?: number): void {
     if (historyView) closeHistory();
     const ytext = texts.get(path);
@@ -657,6 +678,8 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
           texts: () => [...texts.entries()].map(([p, t]) => [p, () => t.toString()] as [string, () => string]),
           files: () => [...texts.keys(), ...bins.keys()],
         },
+        restore: line === undefined ? loadViewState(path) : undefined,
+        onViewState: (anchor, scrollTop) => saveViewState(path, anchor, scrollTop),
         onCursor: (l, c) => { statusCursor.textContent = `Ln ${l}, Col ${c}`; },
         onCompile: () => void runCompile(),
         onSyncToPdf: (line) => void syncToPdf(line),
@@ -716,43 +739,26 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
 
   // ------------------------------------------------------------ presence
   function renderPresence(): void {
-    // One avatar per person, not per tab: the same person in two tabs or on
-    // two machines is one entry (name and colour, which comes from the login;
-    // a mirror is "… · agent", so it stays separate). Following a person goes
-    // to the session that moved most recently.
+    // Group by stable browser device id, never by name|color: two collaborators
+    // named "Sam" have the same colorFor(name) and must both stay visible.
     const states = awareness.getStates() as Map<number, PeerState>;
-    const personKey = (u: NonNullable<PeerState['user']>) => `${u.name}|${u.color}`;
-    const mine = states.get(doc.clientID)?.user;
-    const myKey = mine ? personKey(mine) : null;
-    const lastUpdated = (id: number) => awareness.meta.get(id)?.lastUpdated ?? 0;
-    const people = new Map<string, { isMe: boolean; user: NonNullable<PeerState['user']>; sessions: Array<{ id: number; state: PeerState }> }>();
-    const byFile = new Map<string, string[]>();
-    for (const [id, state] of states) {
-      if (!state.user) continue;
-      const key = personKey(state.user);
-      const isMe = id === doc.clientID || key === myKey;
-      const person = people.get(key) ?? { isMe, user: state.user, sessions: [] };
-      person.sessions.push({ id, state });
-      people.set(key, person);
-      if (!isMe && state.file) {
-        const list = byFile.get(state.file) ?? [];
-        if (!list.includes(key)) list.push(key);
-        byFile.set(state.file, list);
-      }
-    }
-    tree.setPresence(byFile);
-    const sorted = [...people.values()].sort((a, b) => (a.isMe ? -1 : b.isMe ? 1 : a.user.name.localeCompare(b.user.name)));
-    presenceEl.replaceChildren(...sorted.map(({ isMe, user: u, sessions }) => {
-      const agent = Boolean(u.agent) || / · agent$/.test(u.name);
-      const active = sessions.filter((s) => s.id !== doc.clientID && s.state.file).sort((a, b) => lastUpdated(b.id) - lastUpdated(a.id))[0];
-      const files = [...new Set(sessions.map((s) => s.state.file).filter(Boolean))].join(', ');
-      const elsewhere = isMe && sessions.length > 1 ? `, also open in ${sessions.length - 1} other window${sessions.length > 2 ? 's' : ''}` : '';
+    const summary = buildPresenceSummary(states, doc.clientID, (id) => awareness.meta.get(id)?.lastUpdated ?? 0);
+    tree.setPresence(summary.byFile);
+    const sorted = summary.groups;
+    presencePeople = sorted.map((g) => ({
+      isMe: g.isMe, user: g.user, agent: g.agent, files: g.files, active: g.active ?? undefined,
+    }));
+    moreBtn.classList.toggle('has-people', summary.othersCount > 0);
+    presenceEl.replaceChildren(...sorted.map((g, i) => {
+      const entry = presencePeople[i];
+      const u = g.user;
+      const elsewhere = g.isMe && g.sessions.length > 1 ? `, also open in ${g.sessions.length - 1} other window${g.sessions.length > 2 ? 's' : ''}` : '';
       const node = h('span', {
-        class: `person${isMe ? ' me' : ''}${agent ? ' agent' : ''}`,
+        class: `person${g.isMe ? ' me' : ''}${entry.agent ? ' agent' : ''}`,
         style: `background:${u.color}`,
-        title: `${u.name}${isMe ? ` (you${elsewhere})` : ''}${files ? ` — ${files}` : ''}`,
-      }, agent ? icon('robot-2-line', 12) : initials(u.name));
-      if (!isMe && active) node.addEventListener('click', () => followPeer(active.state));
+        title: `${u.name}${g.isMe ? ` (you${elsewhere})` : ''}${g.files ? ` — ${g.files}` : ''}`,
+      }, entry.agent ? icon('robot-2-line', 12) : initials(u.name));
+      if (!g.isMe && entry.active) node.addEventListener('click', () => followPeer(entry.active!));
       return node;
     }));
   }
@@ -806,12 +812,30 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
       compileBtn.title = 'Compile (Ctrl+S / Ctrl+Enter)';
     }
     const errors = summary.issues.filter((i) => i.level === 'error').length;
-    if (running) statusCompile.replaceChildren(h('span', { class: 'dot warn' }), `compiling${summary.by ? ` (${summary.by})` : ''}…`);
-    else if (summary.rev === 0) statusCompile.replaceChildren(h('span', { class: 'dot' }), 'not compiled');
-    else statusCompile.replaceChildren(h('span', { class: `dot ${summary.ok ? 'ok' : errors ? 'bad' : 'warn'}` }),
-      summary.ok
-        ? (summary.upToDate ? `up to date — nothing changed since the last compile (${new Date(summary.finishedAt).toLocaleTimeString()})` : `compiled ${new Date(summary.finishedAt).toLocaleTimeString()}`)
-        : `${errors} error${errors === 1 ? '' : 's'}`);
+    const finished = new Date(summary.finishedAt);
+    const fullTime = finished.toLocaleTimeString();
+    const shortTime = finished.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    const texts = (full: string, short: string) => [
+      h('span', { class: 'status-text-full' }, full),
+      h('span', { class: 'status-text-short' }, short),
+    ];
+    if (running) {
+      const text = `compiling${summary.by ? ` (${summary.by})` : ''}…`;
+      statusCompile.replaceChildren(h('span', { class: 'dot warn' }), ...texts(text, text));
+    } else if (summary.rev === 0) {
+      statusCompile.replaceChildren(h('span', { class: 'dot' }), ...texts('not compiled', 'not compiled'));
+    } else {
+      const dot = h('span', { class: `dot ${summary.ok ? 'ok' : errors ? 'bad' : 'warn'}` });
+      if (summary.ok) {
+        statusCompile.replaceChildren(dot, ...texts(
+          summary.upToDate ? `up to date — nothing changed since the last compile (${fullTime})` : `compiled ${fullTime}`,
+          summary.upToDate ? `up to date ${shortTime}` : `compiled ${shortTime}`,
+        ));
+      } else {
+        const text = `${errors} error${errors === 1 ? '' : 's'}`;
+        statusCompile.replaceChildren(dot, ...texts(text, text));
+      }
+    }
     if (!running && compileClickedAt && Date.now() - compileClickedAt < 5 * 60_000 && summary.by === me.name) {
       compileClickedAt = 0;
       if (summary.upToDate && summary.ok) toast('Already up to date — nothing changed since the last compile.', '', 2200);
@@ -1248,11 +1272,26 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   }
   downloadBtn.addEventListener('click', () => toggleMenu(downloadBtn, downloadItems()));
 
-  // Phones hide the secondary toolbar buttons; keep every action reachable from one ⋯ menu.
+  // Phones hide the secondary toolbar buttons and presence; keep every action and collaborator reachable from one ⋯ menu.
   moreBtn.addEventListener('click', () => {
-    const items: Node[] = [
-      h('button', { onclick: () => historyBtn.click() }, 'History'),
-    ];
+    const items: Node[] = [];
+    const others = presencePeople.filter((p) => !p.isMe);
+    if (others.length) {
+      items.push(h('div', { class: 'menu-head' }, 'People'));
+      for (const p of others) {
+        items.push(h('button', {
+          class: 'menu-person',
+          title: `${p.user.name}${p.files ? ` — ${p.files}` : ''}`,
+          disabled: !p.active,
+          onclick: () => { if (p.active) followPeer(p.active); },
+        },
+          h('span', { class: `person${p.agent ? ' agent' : ''}`, style: `background:${p.user.color}` }, p.agent ? icon('robot-2-line', 12) : initials(p.user.name)),
+          h('span', { class: 'menu-person-name' }, p.user.name),
+          h('span', { class: 'menu-person-file' }, p.files || 'No file open')));
+      }
+      items.push(h('div', { class: 'menu-sep' }));
+    }
+    items.push(h('button', { onclick: () => historyBtn.click() }, 'History'));
     if (!readOnly) {
       items.push(
         h('button', { onclick: () => labelBtn.click() }, 'Label version'),

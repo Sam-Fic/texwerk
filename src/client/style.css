@@ -257,7 +257,17 @@ code { color: var(--cyan); }
 .toolbar .group { display: flex; gap: 0; }
 .toolbar .group > button + button { width: var(--control-h); padding: 0; border-left: 0; }
 .toolbar .download-btn { gap: var(--sp-1); }
-.toolbar .mobile-more { display: none; }
+.toolbar .mobile-more { display: none; position: relative; }
+.toolbar .mobile-more.has-people::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: var(--dot);
+  height: var(--dot);
+  background: var(--green);
+  pointer-events: none;
+}
 
 .presence { display: flex; gap: var(--sp-1); align-items: center; }
 .presence .person {
@@ -303,6 +313,11 @@ code { color: var(--cyan); }
 .statusbar .dot.warn { background: var(--yellow); }
 .statusbar .dot.bad { background: var(--danger); }
 .statusbar .busy { color: var(--yellow); }
+.statusbar .status-conn, .statusbar .status-compile, .statusbar .status-busy { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.statusbar .status-busy:empty { display: none; }
+.statusbar .status-cursor, .statusbar .status-name-wrap { flex: none; }
+.statusbar .status-name-wrap { display: inline-flex; align-items: center; }
+.statusbar .status-text-short { display: none; }
 
 /* ---------------------------------------------------------------- body */
 
@@ -998,6 +1013,19 @@ details.agent-manual[open] > *:not(summary) { margin-top: var(--sp-2); }
 .menu .menu-field { display: flex; gap: var(--sp-2); align-items: center; padding: var(--sp-2); }
 .menu .menu-field select { flex: 1; min-width: 0; }
 .menu .hint { margin-left: auto; color: var(--dim); font-size: var(--fs-xs); }
+.menu button.menu-person { justify-content: flex-start; }
+.menu-person .person {
+  display: grid;
+  width: var(--control-h);
+  height: var(--control-h);
+  place-items: center;
+  flex: none;
+  color: var(--bg);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-bold);
+}
+.menu-person-name { flex: 0 0 auto; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-semibold); }
+.menu-person-file { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-size: var(--fs-xs); }
 
 .toast {
   position: fixed;
@@ -1226,8 +1254,13 @@ button.busy { opacity: .75; cursor: progress; }
   .history-list { flex: 0 1 32%; max-height: 32%; border-right: 0; border-bottom: 1px solid var(--line); }
   .history-main { flex: 1 1 auto; min-height: 0; }
 
-  .statusbar { padding-top: 0; padding-bottom: env(safe-area-inset-bottom); font-size: var(--fs-sm); gap: var(--sp-2); }
-  .statusbar input { width: 96px !important; }
+  .statusbar { padding-top: 0; padding-bottom: env(safe-area-inset-bottom); font-size: var(--fs-sm); gap: var(--sp-1); }
+  .statusbar .spacer { display: none; }
+  .statusbar .status-name-wrap { margin-left: auto; }
+  .statusbar input { width: 60px !important; }
+  .status-name-label { display: none; }
+  .statusbar .status-text-full { display: none; }
+  .statusbar .status-text-short { display: inline; }
   .tree { overflow-x: auto; overscroll-behavior-x: contain; touch-action: pan-x pan-y; }
   .tree-row { width: max-content; min-width: 100%; height: calc(var(--control-h-touch) + var(--sp-1)); min-height: calc(var(--control-h-touch) + var(--sp-1)); background: var(--panel); }
   .tree-row .name { flex: none; overflow: visible; text-overflow: clip; }
@@ -1453,6 +1486,7 @@ button.busy { opacity: .75; cursor: progress; }
 
 @media (max-width: 340px) {
   .toolbar .brand span { display: none; }
+  .status-conn-label { display: none; }
 }
 
 @media (max-width: 480px) {

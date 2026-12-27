@@ -56,6 +56,59 @@ export function storedName(): string {
   return fromCookie;
 }
 
+const DEVICE_KEY = 'texwerk-device-id';
+const DEVICE_COOKIE = 'texwerk-device-id';
+
+function isValidDeviceId(value: string): boolean {
+  return /^[A-Za-z0-9_-]{8,80}$/.test(value);
+}
+
+function readDeviceCookie(): string {
+  try {
+    if (typeof document === 'undefined' || typeof document.cookie !== 'string') return '';
+    for (const part of document.cookie.split(';')) {
+      const eq = part.indexOf('=');
+      if (eq < 0) continue;
+      if (part.slice(0, eq).trim() !== DEVICE_COOKIE) continue;
+      const val = part.slice(eq + 1).trim();
+      return isValidDeviceId(val) ? val : '';
+    }
+  } catch { /* cookie blocked */ }
+  return '';
+}
+
+function writeDeviceCookie(value: string): void {
+  try {
+    if (typeof document !== 'undefined') {
+      document.cookie = `${DEVICE_COOKIE}=${value}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    }
+  } catch { /* cookie blocked */ }
+}
+
+/**
+ * Stable random id per browser profile, independent of the chosen display name.
+ * Two collaborators with the same name get different device ids; two tabs on the
+ * same device share one, and the host-only cookie keeps it stable across ports.
+ */
+export function deviceId(): string {
+  let id = '';
+  try {
+    const local = (localStorage.getItem(DEVICE_KEY) || '').trim();
+    if (isValidDeviceId(local)) id = local;
+  } catch { /* localStorage unavailable */ }
+  if (!id) id = readDeviceCookie();
+  if (!id) {
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') id = crypto.randomUUID();
+    } catch { /* fallback below */ }
+    if (!id) id = `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+    if (id.length < 8) id = `device-${id}`;
+  }
+  try { localStorage.setItem(DEVICE_KEY, id); } catch { /* private mode */ }
+  writeDeviceCookie(id);
+  return id;
+}
+
 export function storeName(name: string): void {
   const clean = (name || '').trim().slice(0, NAME_MAX_LEN);
   try {
