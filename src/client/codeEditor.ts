@@ -502,12 +502,15 @@ export class CodeEditor {
     openSearchPanel(this.view);
   }
 
-  goToLine(line: number, focus = true): void {
+  goToLine(line: number, focus = true, column?: number): void {
     const doc = this.view.state.doc;
     const target = doc.line(Math.max(1, Math.min(line, doc.lines)));
+    const anchor = typeof column === 'number' && Number.isFinite(column)
+      ? Math.min(target.to, target.from + Math.max(0, Math.floor(column) - 1))
+      : target.from;
     this.view.dispatch({
-      selection: { anchor: target.from },
-      effects: [EditorView.scrollIntoView(target.from, { y: 'center' }), flashEffect.of(target.number)],
+      selection: { anchor },
+      effects: [EditorView.scrollIntoView(anchor, { y: 'center' }), flashEffect.of(target.number)],
     });
     if (focus) this.view.focus();
   }

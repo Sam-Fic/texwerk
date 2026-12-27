@@ -54,15 +54,25 @@ export interface PdfMatch {
   boxes: Array<{ x: number; y: number; width: number; height: number }>;
 }
 
-/** A comment's pin on the PDF, at its SyncTeX position. */
-export interface PdfPin {
-  id: string;
-  page: number;
-  /** The commented words' box on the page, in PDF points from the top-left. */
+/** A rectangle on a PDF page, in PDF points from the page's top-left. */
+export interface TextBox {
   x: number;
   y: number;
   width: number;
   height: number;
+}
+
+/** A comment's pin on the PDF, at its SyncTeX position. */
+export interface PdfPin {
+  id: string;
+  page: number;
+  /** The commented words' first box on the page, in PDF points from the top-left. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** One box per printed line the commented words cover, in reading order. */
+  boxes?: TextBox[];
   color: string;
   title: string;
   /** 'ai' renders a numbered amber NeoSetzer AI-annotation badge. */
@@ -70,12 +80,14 @@ export interface PdfPin {
   label?: string;
 }
 
-/** Where a quote is printed: its first line's box, in PDF points from the page's top-left. */
+/** Where a quote is printed: one box per line, in PDF points from the page's top-left. */
 export interface TextSpot {
   x: number;
   y: number;
   width: number;
   height: number;
+  /** Every printed line the quote covers, in reading order; the first is x/y/width/height. */
+  boxes: TextBox[];
   /** False when only the paragraph was found, not the words themselves. */
   exact: boolean;
 }
@@ -88,6 +100,8 @@ export interface TextSpot {
  */
 const SLOW_PAGE_MS = 1500;
 const HEAVY_PAGE_OPS = 150_000;
+/** Fit-width pages are capped at this many canvas pixels so a full-screen iPad page stays cheap to draw. */
+const MAX_FIT_PAGE_PIXELS = 5_000_000;
 
 /** A page of the compiled PDF that is slow to draw. */
 export interface SlowPage {
@@ -177,7 +191,7 @@ function figureBoxes(fnArray: number[], argsArray: unknown[][]): Array<[number, 
 
 export interface ViewerOptions {
   project: () => string;
-  onJumpToSource: (file: string, line: number) => void;
+  onJumpToSource: (file: string, line: number, column?: number) => void;
   onCloseFile: () => void;
   onSyncFromCursor: () => void;
   onPinClick: (id: string, rect: DOMRect) => void;
@@ -196,6 +210,9 @@ class PdfView {
   private readonly pagesEl = h('div', { class: 'pdf-pages' });
   /** A two-finger pinch is moving the pages transform; nothing renders meanwhile. */
   private pinching = false;
+  /** A finger or wheel is moving the scroll view; page draws wait until it settles. */
+  private scrolling = false;
+  private scrollIdleTimer = 0;
   private doc: PDFDocumentProxy | null = null;
   private task: PDFDocumentLoadingTask | null = null;
   private pages: Array<{ el: HTMLDivElement; page: PDFPageProxy; rendered: number; drawn?: boolean; figures?: FigureBox[]; width: number; height: number; text?: boolean }> = [];
@@ -231,54 +248,158 @@ class PdfView {
 
   /**
    * Where exactly `quote` sits inside the block SyncTeX gave for its source
-   * line: search the page's own text for its first words and take the match
-   * nearest the block, else the block's top. Null only when the quote has no
-   * printed words at all (a TeX comment, a command, the preamble).
+   * line: search the page's own text for the quote's words and take the match
+   * nearest the block, else the block's top. Returns one box per printed line
+   * the quote covers, so a selection over several lines is highlighted in
+   * full. Null only when the quote has no printed words at all (a TeX comment,
+   * a command, the preamble).
    */
   async locate(pageNumber: number, top: number, bottom: number, quote: string, fallbackX = 0): Promise<TextSpot | null> {
+    // Strip TeX markup to the words the PDF prints.
     const words = quote
       .replace(/(^|[^\\])%.*$/gm, '$1')
       .replace(/\$[^$]*\$/g, ' ')
+      .replace(/\\(?:begin|end|label)\{[^}]*\}/g, ' ')
       .replace(/\\[a-zA-Z@]+\*?/g, ' ')
       .replace(/[{}\[\]~\\^_&#]/g, ' ')
       .split(/\s+/)
       .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
-      .filter((w) => w.length > 1);
+      .filter(Boolean);
     if (!words.length) return null;
     const items = await this.pageText(pageNumber);
-    // One string for the page, remembering which run each character came from.
+    // Compare only letters and digits, so punctuation, line breaks, hyphens
+    // and ligatures between the source and the printed text cannot stop a
+    // match. Remember which run and which characters of it each one came from.
+    const canon = (s: string): string => {
+      let out = '';
+      for (const ch of s) for (const n of ch.normalize('NFKC').toLowerCase()) if (/[\p{L}\p{N}]/u.test(n)) out += n;
+      return out;
+    };
     let text = '';
-    const owner: number[] = [];
-    items.forEach((item, i) => {
-      const piece = `${item.str} `;
-      text += piece;
-      for (let k = 0; k < piece.length; k++) owner.push(i);
-    });
-    const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    for (let n = Math.min(4, words.length); n >= 1; n--) {
-      if (n === 1 && words[0].length < 4) break;
-      // Words may be hyphenated across lines or split between runs.
-      const pattern = new RegExp(words.slice(0, n).map((w) => w.split('').map(esc).join('(?:-?\\s*)?')).join('[\\s\\-]+'), 'giu');
-      let best: TextSpot | null = null;
-      for (const m of text.matchAll(pattern)) {
-        const run = items[owner[m.index!]];
-        const y = run.top;
-        const distance = y < top - 12 ? top - 12 - y : y > bottom + 4 ? y - bottom - 4 : 0;
-        if (distance > 40) continue;
-        if (best && Math.abs(best.y - (top + bottom) / 2) <= Math.abs(y - (top + bottom) / 2)) continue;
-        // Horizontal position inside the run, assuming even character widths;
-        // the highlight covers the match up to the end of its first line.
-        const runStart = owner.indexOf(owner[m.index!]);
-        const perChar = run.width / Math.max(1, run.str.length);
-        const offset = m.index! - runStart;
-        const onThisRun = Math.min(m[0].length, run.str.length - offset);
-        best = { x: run.x + offset * perChar, y, width: Math.max(8, onThisRun * perChar), height: run.size, exact: true };
+    const runOf: number[] = [];
+    const charFrom: number[] = [];
+    const charTo: number[] = [];
+    items.forEach((item, ri) => {
+      let at = 0;
+      for (const ch of item.str) {
+        for (const n of ch.normalize('NFKC').toLowerCase()) {
+          if (!/[\p{L}\p{N}]/u.test(n)) continue;
+          for (let k = 0; k < n.length; k++) {
+            text += n[k];
+            runOf.push(ri);
+            charFrom.push(at);
+            charTo.push(at + ch.length);
+          }
+        }
+        at += ch.length;
       }
-      if (best) return best;
+    });
+    if (!text) return null;
+    const parts = words.map(canon).filter(Boolean);
+    if (!parts.length) return null;
+    const center = (top + bottom) / 2;
+    const yAt = (i: number) => items[runOf[i]].top;
+    const gapToBlock = (i: number) => {
+      const y = yAt(i);
+      return y < top - 12 ? top - 12 - y : y > bottom + 4 ? y - bottom - 4 : 0;
+    };
+    let match: { from: number; to: number } | null = null;
+    // The whole quote, when the printed text is contiguous.
+    const full = parts.join('');
+    if (full.length > 1) {
+      let bestCentre = Infinity;
+      for (let at = text.indexOf(full); at >= 0; at = text.indexOf(full, at + 1)) {
+        if (gapToBlock(at) > 40) continue;
+        const d = Math.abs(yAt(at) - center);
+        if (d >= bestCentre) continue;
+        bestCentre = d;
+        match = { from: at, to: at + full.length - 1 };
+      }
     }
-    // Printed words we could not find (odd markup, a ligature): the start of
-    // the paragraph is close enough.
-    return { x: fallbackX, y: top, width: 12, height: 10, exact: false };
+    if (!match) {
+      // Macros, math or a page break can split the quote in the printed text:
+      // match its words in order, starting near the block, allowing small
+      // gaps (and skipping a few words the PDF does not print), and keep the
+      // longest run that still matches.
+      const GAP = 24;
+      const SKIP = 3;
+      let anchor = -1;
+      for (let w = 0; w < parts.length && anchor < 0; w++) {
+        if (parts[w].length < 2 && w < parts.length - 1) continue;
+        for (let at = text.indexOf(parts[w]); at >= 0; at = text.indexOf(parts[w], at + 1)) {
+          if (gapToBlock(at) <= 40) { anchor = w; break; }
+        }
+      }
+      let best: { from: number; to: number; words: number; centre: number } | null = null;
+      if (anchor >= 0) {
+        for (let at = text.indexOf(parts[anchor]); at >= 0; at = text.indexOf(parts[anchor], at + 1)) {
+          if (gapToBlock(at) > 40) continue;
+          let from = at;
+          let to = at + parts[anchor].length - 1;
+          let matched = 1;
+          let cursor = to + 1;
+          for (let w = anchor + 1; w < parts.length;) {
+            let next = -1;
+            for (let k = 0; k < SKIP && w + k < parts.length; k++) {
+              const found = text.indexOf(parts[w + k], cursor);
+              if (found >= 0 && found - cursor <= GAP) { next = w + k; to = found + parts[w + k].length - 1; break; }
+            }
+            if (next < 0) break;
+            cursor = to + 1;
+            matched++;
+            w = next + 1;
+          }
+          cursor = from;
+          for (let w = anchor - 1; w >= 0;) {
+            let prev = -1;
+            for (let k = 0; k < SKIP && w - k >= 0; k++) {
+              const word = parts[w - k];
+              if (cursor < word.length) continue;
+              const found = text.lastIndexOf(word, cursor - word.length);
+              if (found >= 0 && cursor - (found + word.length) <= GAP) { prev = w - k; from = found; break; }
+            }
+            if (prev < 0) break;
+            cursor = from;
+            matched++;
+            w = prev - 1;
+          }
+          const d = Math.abs(yAt(at) - center);
+          if (!best || matched > best.words || (matched === best.words && d < best.centre)) {
+            best = { from, to, words: matched, centre: d };
+          }
+        }
+      }
+      if (best) match = { from: best.from, to: best.to };
+    }
+    if (!match) {
+      // Printed words we could not find (odd markup, a ligature): the start of
+      // the paragraph is close enough.
+      const box = { x: fallbackX, y: top, width: 12, height: 10 };
+      return { ...box, boxes: [box], exact: false };
+    }
+    // One box per run the match spans, then join runs of the same printed line.
+    const boxes: TextBox[] = [];
+    for (let i = match.from; i <= match.to;) {
+      const ri = runOf[i];
+      const run = items[ri];
+      const from = charFrom[i];
+      let to = charTo[i];
+      let j = i;
+      while (j + 1 <= match.to && runOf[j + 1] === ri) { j++; to = charTo[j]; }
+      const perChar = run.width / Math.max(1, run.str.length);
+      boxes.push({ x: run.x + from * perChar, y: run.top, width: Math.max(8, (to - from) * perChar), height: run.size });
+      i = j + 1;
+    }
+    const lines: TextBox[] = [];
+    for (const b of boxes) {
+      const prev = lines[lines.length - 1];
+      if (prev && Math.abs(prev.y - b.y) <= 2 && b.x <= prev.x + prev.width + prev.height * 0.6) {
+        prev.width = Math.max(prev.x + prev.width, b.x + b.width) - prev.x;
+        prev.height = Math.max(prev.height, b.height);
+      } else lines.push({ ...b });
+    }
+    const first = lines[0];
+    return { x: first.x, y: first.y, width: first.width, height: first.height, boxes: lines, exact: true };
   }
 
   /**
@@ -393,10 +514,11 @@ class PdfView {
       const s = this.scale;
       const open = (e: Event, anchor: HTMLElement) => { e.stopPropagation(); this.onPinClick?.(pin.id, anchor.getBoundingClientRect()); };
       const isAi = pin.kind === 'ai';
-      const mark = h('div', {
+      const boxes = pin.boxes?.length ? pin.boxes : [{ x: pin.x, y: pin.y, width: pin.width, height: pin.height }];
+      const marks = boxes.map((b) => h('div', {
         class: isAi ? 'pdf-comment-mark pdf-ai-mark' : 'pdf-comment-mark', title: pin.title, 'data-thread': pin.id,
-        style: `left:${pin.x * s}px;top:${pin.y * s}px;width:${pin.width * s}px;height:${pin.height * s}px;--c:${pin.color}`,
-      });
+        style: `left:${b.x * s}px;top:${b.y * s}px;width:${b.width * s}px;height:${b.height * s}px;--c:${pin.color}`,
+      }));
       // Several comments on one line sit side by side in the margin.
       const row = `${isAi ? 'ai' : 'c'}:${pin.page}:${Math.round(pin.y / 6)}`;
       const n = stacked.get(row) ?? 0;
@@ -405,24 +527,35 @@ class PdfView {
         class: isAi ? 'pdf-pin pdf-ai-pin' : 'pdf-pin', title: pin.title, 'data-thread': pin.id,
         style: `right:${5 + n * (isAi ? 24 : 17)}px;top:${pin.y * s + Math.max(0, (pin.height * s - 12) / 2)}px;--c:${pin.color}`,
       }, isAi ? (pin.label ?? '') : '');
-      mark.addEventListener('click', (e) => open(e, mark));
+      for (const mark of marks) mark.addEventListener('click', (e) => open(e, mark));
       bubble.addEventListener('click', (e) => open(e, bubble));
-      for (const el of [mark, bubble]) {
+      for (const el of [...marks, bubble]) {
         el.addEventListener('dblclick', (e) => e.stopPropagation());
-        el.addEventListener('mouseenter', () => { mark.classList.add('hot'); bubble.classList.add('hot'); });
-        el.addEventListener('mouseleave', () => { mark.classList.remove('hot'); bubble.classList.remove('hot'); });
+        el.addEventListener('mouseenter', () => { for (const m of marks) m.classList.add('hot'); bubble.classList.add('hot'); });
+        el.addEventListener('mouseleave', () => { for (const m of marks) m.classList.remove('hot'); bubble.classList.remove('hot'); });
       }
-      p.el.append(mark, bubble);
+      p.el.append(...marks, bubble);
     }
   }
 
   constructor() {
     this.scroll.append(this.pagesEl);
     this.observer = new IntersectionObserver((entries) => {
+      if (this.scrolling) return;
       for (const entry of entries) {
         if (entry.isIntersecting) void this.renderPage(Number((entry.target as HTMLElement).dataset.index));
       }
     }, { root: this.scroll, rootMargin: '600px 0px' });
+    // Scrolling must stay on the compositor: hold new page draws until the
+    // finger lifts and the momentum settles, then fill in what is near the view.
+    this.scroll.addEventListener('scroll', () => {
+      this.scrolling = true;
+      window.clearTimeout(this.scrollIdleTimer);
+      this.scrollIdleTimer = window.setTimeout(() => {
+        this.scrolling = false;
+        this.renderNearView();
+      }, 120);
+    }, { passive: true });
     // Observe border-box so a scrollbar appearing/disappearing cannot trigger a resize loop.
     new ResizeObserver(() => { if (this.fitWidth && this.doc) this.applyScale(this.fitScale()); }).observe(this.scroll, { box: 'border-box' });
     this.scroll.addEventListener('wheel', (e) => {
@@ -455,6 +588,11 @@ class PdfView {
     };
     const touches = new Map<number, { x: number; y: number }>();
     let pinch: Pinch | null = null;
+    // Only attached while two fingers are down: a permanent non-passive
+    // touchmove listener makes every one-finger scroll wait for the main thread.
+    const blockTouchScroll = (e: TouchEvent) => {
+      if (pinch) e.preventDefault();
+    };
     const points = (): Array<{ x: number; y: number }> => [...touches.values()];
     const startPinch = () => {
       const [a, b] = points();
@@ -496,6 +634,7 @@ class PdfView {
       for (const p of this.pages) p.rendered = 0;
       this.pagesEl.classList.add('pinching');
       this.scroll.classList.add('pinching');
+      this.scroll.addEventListener('touchmove', blockTouchScroll, { passive: false });
       for (const id of touches.keys()) {
         try { this.scroll.setPointerCapture(id); } catch { /* detached */ }
       }
@@ -523,6 +662,7 @@ class PdfView {
       this.pinching = false;
       this.pagesEl.classList.remove('pinching');
       this.scroll.classList.remove('pinching');
+      this.scroll.removeEventListener('touchmove', blockTouchScroll);
       this.pagesEl.style.transform = '';
       const zoomed = Math.abs(g.target - g.startScale) >= 1e-3;
       this.fitWidth = zoomed ? false : g.wasFit;
@@ -559,10 +699,6 @@ class PdfView {
     };
     this.scroll.addEventListener('pointerup', endTouch);
     this.scroll.addEventListener('pointercancel', endTouch);
-    // The browser would otherwise scroll the page while two fingers pinch.
-    this.scroll.addEventListener('touchmove', (e) => {
-      if (pinch) e.preventDefault();
-    }, { passive: false });
   }
 
   /** Show the PDF (its bytes, or a URL); false if it could not be loaded or a newer load replaced it. */
@@ -611,6 +747,8 @@ class PdfView {
     if (this.fitWidth) this.scale = this.fitScale();
     this.layout();
     // Render what will be visible before swapping, so a recompile does not flash white.
+    window.clearTimeout(this.scrollIdleTimer);
+    this.scrolling = false;
     const parsed = performance.now();
     const firstVisible = Math.floor(ratioY * pages.length);
     await Promise.all([firstVisible, firstVisible + 1].filter((i) => i < pages.length).map((i) => this.renderPage(i)));
@@ -629,6 +767,8 @@ class PdfView {
 
   clear(): void {
     this.loadToken++;
+    window.clearTimeout(this.scrollIdleTimer);
+    this.scrolling = false;
     this.cancelRenders();
     void this.task?.destroy();
     this.task = null;
@@ -694,8 +834,16 @@ class PdfView {
 
   /** Redraws the pages near the view at the current scale. */
   private renderVisible(): void {
+    window.clearTimeout(this.scrollIdleTimer);
+    this.scrolling = false;
     this.cancelRenders();
     for (const p of this.pages) p.rendered = 0;
+    this.renderNearView();
+  }
+
+  /** Draws pages near the view that are not already drawn at the current scale. */
+  private renderNearView(): void {
+    if (this.pinching) return;
     const view = this.scroll.getBoundingClientRect();
     for (const p of this.pages) {
       const r = p.el.getBoundingClientRect();
@@ -703,10 +851,19 @@ class PdfView {
     }
   }
 
+  /** Canvas pixels per PDF point; fit-width pages are capped so full-screen pages stay cheap to draw. */
+  private pageScale(p: (typeof this.pages)[number]): number {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (!this.fitWidth) return this.scale * dpr;
+    const cssPixels = Math.max(1, p.width * this.scale) * Math.max(1, p.height * this.scale);
+    const ratio = Math.min(dpr, Math.sqrt(MAX_FIT_PAGE_PIXELS / cssPixels));
+    return this.scale * Math.max(0.75, ratio);
+  }
+
   private renderPage(index: number): Promise<void> {
     const p = this.pages[index];
     if (!p || this.pinching) return Promise.resolve();
-    const scale = this.scale * (window.devicePixelRatio || 1);
+    const scale = this.pageScale(p);
     if (p.rendered === scale) return Promise.resolve();
     this.tasks.get(index)?.cancel();
     p.rendered = scale;
@@ -718,6 +875,11 @@ class PdfView {
   private async drawPage(p: (typeof this.pages)[number], index: number, scale: number): Promise<void> {
     // Zoomed again, or a newer PDF arrived, while this one waited its turn.
     if (p.rendered !== scale || !this.pages.includes(p) || this.pinching) return;
+    // The scroll started while this page waited; redraw once it settles.
+    if (this.scrolling) {
+      if (p.rendered === scale) p.rendered = 0;
+      return;
+    }
     const viewport = p.page.getViewport({ scale });
     const canvas = h('canvas') as HTMLCanvasElement;
     canvas.width = Math.floor(viewport.width);
@@ -799,12 +961,16 @@ class PdfView {
   }
 
   /** Scroll to a SyncTeX position (PDF points from the page's top-left). */
-  reveal(page: number, y: number): void {
+  reveal(page: number, y: number, rect?: { x: number; y: number; w: number; h: number }): void {
     const p = this.pages[page - 1];
     if (!p) return;
-    const top = p.el.offsetTop + y * this.scale;
+    const targetY = rect ? rect.y : y;
+    const top = p.el.offsetTop + targetY * this.scale;
     this.scroll.scrollTo({ top: top - this.scroll.clientHeight / 3, behavior: 'smooth' });
-    const marker = h('div', { class: 'pdf-marker', style: `top:${y * this.scale - 14}px` });
+    const style = rect
+      ? `left:${rect.x * this.scale}px;right:auto;width:${Math.max(8, rect.w) * this.scale}px;top:${rect.y * this.scale}px;height:${Math.max(6, rect.h) * this.scale}px`
+      : `top:${y * this.scale - 14}px`;
+    const marker = h('div', { class: 'pdf-marker', style });
     p.el.append(marker);
     setTimeout(() => marker.remove(), 2000);
   }
@@ -1051,21 +1217,21 @@ export class Viewer {
     return this.tab === 'file' ? this.file?.path ?? null : null;
   }
 
-  revealInPdf(page: number, y: number): void {
+  revealInPdf(page: number, y: number, rect?: { x: number; y: number; w: number; h: number }): void {
     this.showTab('pdf');
-    this.pdf.reveal(page, y);
+    this.pdf.reveal(page, y, rect);
   }
 
   /** The source line SyncTeX gives for a point in the compiled PDF. */
-  async sourceAt(page: number, x: number, y: number): Promise<{ file: string; line: number } | null> {
+  async sourceAt(page: number, x: number, y: number): Promise<{ file: string; line: number; column?: number } | null> {
     const r = await fetch(withName(`/api/synctex/edit?project=${encodeURIComponent(this.opts.project())}&page=${page}&x=${x}&y=${y}`));
-    const data = await r.json() as { file: string | null; line?: number };
-    return data.file && data.line ? { file: data.file, line: data.line } : null;
+    const data = await r.json() as { file: string | null; line?: number; column?: number };
+    return data.file && data.line ? { file: data.file, line: data.line, ...(typeof data.column === 'number' ? { column: data.column } : {}) } : null;
   }
 
   private async syncToSource(page: number, x: number, y: number): Promise<void> {
     const at = await this.sourceAt(page, x, y);
-    if (at) this.opts.onJumpToSource(at.file, at.line);
+    if (at) this.opts.onJumpToSource(at.file, at.line, at.column);
   }
 
   private renderTabs(): void {
@@ -1100,7 +1266,7 @@ export class Viewer {
     if (this.tab === 'pdf' && this.pdf.loaded) {
       tools.append(
         h('button', { class: `ghost icon icon-only${this.findOpen ? ' on' : ''}`, title: `Search the PDF (${MOD}+F)`, 'aria-label': 'Search the PDF', onclick: () => (this.findOpen ? this.closeFind() : this.openFind()) }, icon('search-line')),
-        h('button', { class: 'ghost icon icon-only', title: 'Go to the cursor position in the PDF (Ctrl+Alt+→)', 'aria-label': 'Go to cursor in PDF', onclick: () => this.opts.onSyncFromCursor() }, icon('cursor-line')),
+        h('button', { class: 'ghost icon icon-only', title: 'Go to the cursor position in the PDF (Ctrl+Alt+→)', 'aria-label': 'Go to cursor in PDF', onclick: () => this.opts.onSyncFromCursor() }, icon('focus-3-line')),
         h('button', { class: 'ghost icon icon-only', title: 'Zoom out', 'aria-label': 'Zoom out', onclick: () => this.pdf.zoom(1 / 1.15) }, icon('zoom-out-line')),
         h('span', { class: 'zoom' }, this.pdf.fitWidth ? 'fit' : `${Math.round(this.pdf.scale * 100)}%`),
         h('button', { class: 'ghost icon icon-only', title: 'Zoom in', 'aria-label': 'Zoom in', onclick: () => this.pdf.zoom(1.15) }, icon('zoom-in-line')),
