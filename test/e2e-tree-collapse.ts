@@ -102,8 +102,10 @@ try {
   // 4. History view while collapsed spans the full body width.
   await page.click('button:has-text("History")');
   await page.waitForSelector('.history');
-  const histW = (await page.locator('.history').boundingBox())!.width;
-  assert.ok(histW > 1350, `history should span full width while tree collapsed, got ${histW}`);
+  const histBox = (await page.locator('.history').boundingBox())!;
+  const bodyBox = (await page.locator('.body').boundingBox())!;
+  assert.ok(histBox.width > 1350, `history should span full width while tree collapsed, got ${histBox.width}`);
+  assert.ok(Math.abs(histBox.height - bodyBox.height) < 2, `history should fill body height while tree collapsed, got ${histBox.height} vs ${bodyBox.height}`);
   await page.click('button:has-text("History")');
 
   // 5. Expand again via Ctrl+B.

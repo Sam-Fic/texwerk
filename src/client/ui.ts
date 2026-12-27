@@ -237,9 +237,17 @@ export function confirmDialog(title: string, message: string, okText: string, da
   });
 }
 
-/** A dropdown menu anchored under `anchor`. Closes on outside click. */
+type ActiveMenu = { anchor: HTMLElement; node: HTMLElement; close: () => void };
+let activeMenu: ActiveMenu | null = null;
+
+/** Close the currently open dropdown, if any, and restore its trigger state. */
+export function closeMenu(): void {
+  activeMenu?.close();
+}
+
+/** Open a dropdown menu anchored under `anchor`. Closes on outside click or Escape. */
 export function menu(anchor: HTMLElement, items: Node[]): () => void {
-  document.querySelector('.menu')?.remove();
+  closeMenu();
   const node = h('div', { class: 'menu' }, ...items);
   document.body.append(node);
   const rect = anchor.getBoundingClientRect();
@@ -253,17 +261,31 @@ export function menu(anchor: HTMLElement, items: Node[]): () => void {
   else top = Math.max(8, Math.min(top, vh - height - 8));
   node.style.top = `${Math.round(top)}px`;
   node.style.left = `${Math.round(Math.max(8, Math.min(rect.left, vw - width - 8)))}px`;
+  const isTrigger = anchor.tagName === 'BUTTON';
   const close = () => {
+    if (activeMenu?.node !== node) return;
+    activeMenu = null;
     node.remove();
     document.removeEventListener('mousedown', outside, true);
     document.removeEventListener('keydown', onKey, true);
+    if (isTrigger) anchor.setAttribute('aria-expanded', 'false');
   };
-  const outside = (e: MouseEvent) => { if (!node.contains(e.target as Node) && e.target !== anchor) close(); };
+  // Include the anchor's children (icons, labels): a click on the arrow still
+  // belongs to the trigger, whose click handler toggles the menu.
+  const outside = (e: MouseEvent) => { if (!node.contains(e.target as Node) && !anchor.contains(e.target as Node)) close(); };
   const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && node.isConnected) { e.stopPropagation(); close(); } };
-  setTimeout(() => document.addEventListener('mousedown', outside, true));
+  activeMenu = { anchor, node, close };
+  if (isTrigger) anchor.setAttribute('aria-expanded', 'true');
+  document.addEventListener('mousedown', outside, true);
   document.addEventListener('keydown', onKey, true);
   node.addEventListener('click', (e) => { if ((e.target as HTMLElement).closest('button')) close(); });
   return close;
+}
+
+/** Toggle a dropdown from its trigger button: a second click closes it. */
+export function toggleMenu(anchor: HTMLElement, items: Node[]): void {
+  if (activeMenu?.anchor === anchor) closeMenu();
+  else menu(anchor, items);
 }
 
 export function menuAt(x: number, y: number, items: Node[]): void {

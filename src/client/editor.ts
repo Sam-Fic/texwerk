@@ -15,7 +15,7 @@ import { authorRuns } from '@shared/provenance.ts';
 import { findInclude, graphicsPaths, resolveGraphic } from '@shared/figures.ts';
 import type { AuthorInfo } from '@shared/protocol.ts';
 import type { CommentThread } from '@shared/comments.ts';
-import { api, ApiError, copyText, dialog, h, initials, menu, menuAt, storedName, storeName, toast, withName } from './ui.ts';
+import { api, ApiError, copyText, dialog, h, initials, menu, menuAt, prompt, storedName, storeName, toast, toggleMenu, withName } from './ui.ts';
 import { showPicker, showShareDialog, type Me } from './picker.ts';
 import { icon } from './icons.ts';
 
@@ -63,18 +63,19 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   });
   const compileBtn = h('button', { class: 'primary', title: 'Compile (Ctrl+S / Ctrl+Enter)' },
     h('span', { class: 'play-glyph' }, icon('play-fill')), h('span', { class: 'recompile-word' }, 'Recompile'));
-  const compileMore = h('button', { class: 'primary', title: 'Compile settings', 'aria-label': 'Compile settings' }, icon('arrow-down-s-line'));
+  const compileMore = h('button', { class: 'primary menu-trigger', title: 'Compile settings', 'aria-label': 'Compile settings', 'aria-expanded': 'false' }, icon('arrow-down-s-line'));
   // The compiled PDF's size, and a warning when pages are slow to draw.
   const pdfInfoBtn = h('button', { class: 'pdf-info', hidden: true });
   const historyBtn = h('button', { title: 'Full edit history, labelled versions' }, 'History');
   const labelBtn = h('button', { title: 'Save a named version (a git commit)' }, 'Label version');
   const gitBtn = h('button', { title: 'Git remote, push and pull' }, 'Git…');
   const agentBtn = h('button', { title: 'Launch an AI agent on the host, or mirror this project to a local folder' }, 'Agent…');
-  const downloadBtn = h('button', { class: 'download-btn', title: 'Download' }, h('span', {}, 'Download'), icon('arrow-down-s-line', 12));
+  const downloadBtn = h('button', { class: 'download-btn menu-trigger', title: 'Download', 'aria-expanded': 'false' }, h('span', {}, 'Download'), icon('arrow-down-s-line', 12));
   const shareBtn = h('button', { title: 'Who can open and edit this project' }, 'Share…');
   const treeToggle = h('button', { class: 'tree-toggle', title: 'Hide Files sidebar (Ctrl+B)', 'aria-pressed': 'true' }, 'Files');
   // Narrow windows show one of editor and viewer at a time.
   const paneToggle = h('button', { class: 'pane-toggle', title: 'Switch between the editor and the PDF' }, 'PDF');
+  const moreBtn = h('button', { class: 'ghost icon icon-only mobile-more', title: 'More actions', 'aria-label': 'More actions' }, icon('more-fill', 16));
   paneToggle.addEventListener('click', () => {
     const showing = body.classList.toggle('show-viewer');
     body.classList.remove('show-tree');
@@ -123,7 +124,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     h('span', { class: 'spacer' }),
     presenceEl,
     h('span', { class: 'sep' }),
-    historyBtn, labelBtn, gitBtn, agentBtn, ...(access ? [shareBtn] : []), downloadBtn, paneToggle);
+    historyBtn, labelBtn, gitBtn, agentBtn, ...(access ? [shareBtn] : []), downloadBtn, paneToggle, moreBtn);
 
   const statusConn = h('span', {}, h('span', { class: 'dot' }), 'connecting');
   const statusCompile = h('span', {});
@@ -211,7 +212,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   treeToggle.addEventListener('click', () => setTreeCollapsed(body, treeToggle, !body.classList.contains('tree-collapsed')));
   const viewer = new Viewer({
     project: () => project,
-    onJumpToSource: (file, line) => openFile(file, line),
+    onJumpToSource: (file, line, column) => openFile(file, line, column),
     onCloseFile: () => tree.setViewing(null),
     onSyncFromCursor: () => void syncToPdf(),
     onPinClick: (id, rect) => {
@@ -308,6 +309,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     doc,
     me: () => me,
     canModerate: () => meInfo.admin,
+    canSendAi: () => !readOnly,
     reveal: (t) => revealThread(t),
     onChange: () => {
       updateEditorComments();
@@ -419,12 +421,12 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
         if (!spot) continue;
         if (target.kind === 'comment') {
           const t = target.t;
-          pins.push({ id: t.id, page: pos.page, x: spot.x, y: spot.y, width: spot.width, height: spot.height, color: colorFor(t.login.replace(/:agent$/, '')), title: `${t.messages[0]?.author}: ${t.messages[0]?.text ?? ''}`.slice(0, 200) });
+          pins.push({ id: t.id, page: pos.page, x: spot.x, y: spot.y, width: spot.width, height: spot.height, boxes: spot.boxes, color: colorFor(t.login.replace(/:agent$/, '')), title: `${t.messages[0]?.author}: ${t.messages[0]?.text ?? ''}`.slice(0, 200) });
         } else {
           const a = target.a;
           const pname = aiPresetName(aiPresets(doc), a.preset) || a.preset || '';
           const title = `AI #${a.number || '?'}${pname ? ` · ${pname}` : ''}${a.comment ? `: ${a.comment}` : ''}`;
-          pins.push({ id: `ai:${a.id}`, page: pos.page, x: spot.x, y: spot.y, width: spot.width, height: spot.height, color: AI_COLOR, title: title.slice(0, 240), kind: 'ai', label: String(a.number || 'AI') });
+          pins.push({ id: `ai:${a.id}`, page: pos.page, x: spot.x, y: spot.y, width: spot.width, height: spot.height, boxes: spot.boxes, color: AI_COLOR, title: title.slice(0, 240), kind: 'ai', label: String(a.number || 'AI') });
         }
       }
       if (request !== pinsRequest) return;
@@ -571,7 +573,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     if (to === project) return;
     project = to;
     projectName = to.split('/').pop()!;
-    if (!titleEl.querySelector('input')) titleEl.textContent = projectName;
+    titleEl.textContent = projectName;
     updateDocumentTitle();
     const params = new URLSearchParams(location.search);
     params.set('project', to);
@@ -579,9 +581,10 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     provider.setUrl(wsUrl());
   }
 
-  // Click the name to rename the project in place. Only the owner may (the
+  // Click the name to rename the project in a dialog. Only the owner may (the
   // server checks too); a view-only person or a non-owner just sees the name.
   let canRename = !access;
+  let renaming = false;
   const updateTitleAffordance = () => {
     titleEl.classList.toggle('editable', canRename && !readOnly);
     titleEl.title = canRename && !readOnly ? `${project} — click to rename` : project;
@@ -591,43 +594,23 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
       .then((r) => { canRename = Boolean(r.canManage); updateTitleAffordance(); }, () => {});
   }
   updateTitleAffordance();
-  titleEl.addEventListener('click', () => {
-    if (!canRename || readOnly || titleEl.querySelector('input')) return;
-    const input = h('input', { class: 'title-input', value: projectName, spellcheck: 'false', maxlength: '120', 'aria-label': 'Project name' });
-    // As wide as the name, so the toolbar does not jump while typing.
-    const fit = () => { input.style.width = `${Math.max(8, input.value.length + 2)}ch`; };
-    fit();
-    titleEl.replaceChildren(input);
-    input.focus();
-    input.select();
-    let done = false;
-    const finish = async (commit: boolean) => {
-      if (done) return;
-      done = true;
-      const name = input.value.trim();
-      if (commit && name && name !== projectName) {
-        input.disabled = true;
-        setStatus('Renaming…');
-        try {
-          const r = await api<{ id: string }>('POST', `/api/projects/rename?project=${encodeURIComponent(project)}&newName=${encodeURIComponent(name)}`);
-          followMove(r.id);
-          toast(`Renamed to ${projectName}`, 'ok');
-        } catch (err) {
-          toast((err as Error).message, 'bad');
-        } finally {
-          setStatus(null);
-        }
-      }
-      titleEl.replaceChildren(projectName);
+  titleEl.addEventListener('click', async () => {
+    if (!canRename || readOnly || renaming) return;
+    const name = await prompt('Rename project', 'The project folder on the server is renamed too.', projectName, 'Rename');
+    if (!name || name === projectName) return;
+    renaming = true;
+    setStatus('Renaming…');
+    try {
+      const r = await api<{ id: string }>('POST', `/api/projects/rename?project=${encodeURIComponent(project)}&newName=${encodeURIComponent(name)}`);
+      followMove(r.id);
       updateTitleAffordance();
-    };
-    input.addEventListener('input', fit);
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); void finish(true); }
-      else if (e.key === 'Escape') { e.preventDefault(); void finish(false); }
-      e.stopPropagation();
-    });
-    input.addEventListener('blur', () => void finish(true));
+      toast(`Renamed to ${projectName}`, 'ok');
+    } catch (err) {
+      toast((err as Error).message, 'bad');
+    } finally {
+      renaming = false;
+      setStatus(null);
+    }
   });
 
   // ------------------------------------------------------------ files
@@ -643,7 +626,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     tree.select(null);
   }
 
-  function openFile(path: string, line?: number): void {
+  function openFile(path: string, line?: number, column?: number): void {
     if (historyView) closeHistory();
     const ytext = texts.get(path);
     if (!ytext) {
@@ -711,7 +694,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
       body.classList.remove('show-tree', 'show-viewer');
       syncMobileNav();
     }
-    if (line) setTimeout(() => current?.goToLine(line), 0);
+    if (line) setTimeout(() => current?.goToLine(line, true, column), 0);
     else current!.view.focus();
   }
 
@@ -881,9 +864,9 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   async function syncToPdf(clicked?: number): Promise<void> {
     if (!current || !currentPath) return;
     const line = clicked ?? current.currentLine();
-    const r = await api<{ page: number | null; y?: number }>('GET', `/api/synctex/view?project=${encodeURIComponent(project)}&file=${encodeURIComponent(currentPath)}&line=${line}`);
-    if (r.page) viewer.revealInPdf(r.page, r.y ?? 0);
-    else if (clicked === undefined) toast('No position in the PDF for this line (compile first).');
+    const r = await api<{ page: number | null; y?: number; rect?: { x: number; y: number; w: number; h: number }; reason?: string }>('GET', `/api/synctex/view?project=${encodeURIComponent(project)}&file=${encodeURIComponent(currentPath)}&line=${line}`);
+    if (r.page) viewer.revealInPdf(r.page, r.y ?? 0, r.rect);
+    else if (clicked === undefined) toast(r.reason === 'updating' ? 'Sync data is still updating — try again in a moment.' : 'No position in the PDF for this line (compile first).');
   }
 
   compileBtn.addEventListener('click', () => void runCompile());
@@ -904,7 +887,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
         : hostControl?.webCompile === 'ask'
           ? 'Compile requests need host confirmation'
           : 'Web compile requests are sent to host NeoSetzer';
-      menu(compileMore, [
+      toggleMenu(compileMore, [
         h('div', { class: 'menu-head' }, 'Compile — Managed by NeoSetzer'),
         h('div', { class: 'menu-field' }, h('span', { class: 'muted' }, 'compiler'), h('span', {}, hostControl?.compilerLabel || 'NeoSetzer (PhiTeX)')),
         h('div', { class: 'menu-field' }, h('span', { class: 'muted' }, 'policy'), h('span', { class: 'muted' }, policyText)),
@@ -914,7 +897,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
       ]);
       return;
     }
-    menu(compileMore, [
+    toggleMenu(compileMore, [
       h('div', { class: 'menu-head' }, 'Compile'),
       h('label', { class: 'item' }, auto, 'Auto-compile after edits'),
       h('div', { class: 'menu-field' }, h('span', { class: 'muted' }, 'main'), mainSelect),
@@ -1075,20 +1058,25 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
             h('button', { class: 'ghost', onclick: () => { setLargeFilesAllowed(false); void load(); } }, 'Ask again'))] : []));
         renderKey(r.deployKey, status.remote || remote.value.trim(), r.host);
       };
+      const createKey = h('button', { class: 'primary', onclick: () => void api('POST', `/api/git/deploy-key?project=${encodeURIComponent(project)}`).then(load, (err) => toast((err as Error).message, 'bad')) }, 'Create this project\'s deploy key');
+      const closeBtn = h('button', { onclick: close }, 'Close');
+      const foot = h('div', { class: 'actions' }, closeBtn);
       /** GitHub owner/repo from a remote URL, when it is one. */
       const githubRepo = (url: string) => /github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/.exec(url);
       const renderKey = (key: string | null, url: string, host: string) => {
         const ssh = /^(git@|ssh:\/\/)/.test(url);
         if (url && !ssh) {
           keyBox.replaceChildren(h('p', { class: 'muted' }, 'This remote uses HTTPS: fine for pulling public repositories. To push, use the SSH address (git@github.com:owner/repo.git) and a deploy key.'));
+          foot.replaceChildren(closeBtn);
           return;
         }
         if (!key) {
           keyBox.replaceChildren(
-            h('p', { class: 'muted' }, 'To push to (or pull from) a private repository, this project gets its own SSH key, which you add to that one repository as a deploy key. It can reach that repository and nothing else, and it does not depend on anyone\'s personal account.'),
-            h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: () => void api('POST', `/api/git/deploy-key?project=${encodeURIComponent(project)}`).then(load, (err) => toast((err as Error).message, 'bad')) }, 'Create this project\'s deploy key')));
+            h('p', { class: 'muted' }, 'To push to (or pull from) a private repository, this project gets its own SSH key, which you add to that one repository as a deploy key. It can reach that repository and nothing else, and it does not depend on anyone\'s personal account.'));
+          foot.replaceChildren(closeBtn, createKey);
           return;
         }
+        foot.replaceChildren(closeBtn);
         const m = githubRepo(url);
         const repo = m ? `${m[1]}/${m[2]}` : 'OWNER/REPO';
         const title = `TeXWerk: ${projectName} (${host})`;
@@ -1141,7 +1129,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
         out,
         h('h3', {}, 'Deploy key'),
         keyBox,
-        h('div', { class: 'actions' }, h('button', { onclick: close }, 'Close')),
+        foot,
       ];
     }, { wide: true });
   });
@@ -1248,15 +1236,34 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   });
 
   // ------------------------------------------------------------ download
-  downloadBtn.addEventListener('click', () => {
+  function downloadItems(): Node[] {
     const go = (url: string) => { const a = h('a', { href: withName(url) }); document.body.append(a); a.click(); a.remove(); };
-    menu(downloadBtn, [
+    return [
       h('button', { onclick: () => go(`/api/zip?project=${encodeURIComponent(project)}`) }, 'Project as .zip'),
       h('button', { onclick: () => go(`/api/zip?project=${encodeURIComponent(project)}&comments=1`) }, 'Project as .zip + comments'),
       h('div', { class: 'menu-sep' }),
       h('button', { disabled: !compile?.hasPdf, onclick: () => go(`/pdf/${encodeURIComponent(project)}/output.pdf?download=1`) }, 'Compiled PDF'),
       h('button', { disabled: !compile?.hasPdf, title: 'The PDF with each open comment as a sticky note, for any PDF reader', onclick: () => void downloadAnnotated() }, 'Compiled PDF with comments'),
-    ]);
+    ];
+  }
+  downloadBtn.addEventListener('click', () => toggleMenu(downloadBtn, downloadItems()));
+
+  // Phones hide the secondary toolbar buttons; keep every action reachable from one ⋯ menu.
+  moreBtn.addEventListener('click', () => {
+    const items: Node[] = [
+      h('button', { onclick: () => historyBtn.click() }, 'History'),
+    ];
+    if (!readOnly) {
+      items.push(
+        h('button', { onclick: () => labelBtn.click() }, 'Label version'),
+        h('button', { onclick: () => gitBtn.click() }, 'Git…'),
+        h('button', { onclick: () => agentBtn.click() }, 'Agent…'),
+      );
+    }
+    if (access) items.push(h('button', { onclick: () => shareBtn.click() }, 'Share…'));
+    if (!pdfInfoBtn.hidden) items.push(h('button', { onclick: () => pdfInfoBtn.click() }, 'PDF size & speed…'));
+    items.push(h('div', { class: 'menu-sep' }), h('button', { onclick: () => menu(moreBtn, downloadItems()) }, 'Download…'));
+    toggleMenu(moreBtn, items);
   });
 
   async function downloadAnnotated(): Promise<void> {

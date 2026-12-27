@@ -1,4 +1,4 @@
-import { api, confirmDialog, copyText, dialog, h, menu, prompt, toast } from './ui.ts';
+import { api, confirmDialog, copyText, dialog, h, prompt, toast, toggleMenu } from './ui.ts';
 import { icon } from './icons.ts';
 
 /**
@@ -304,8 +304,8 @@ export function showPicker(opts: { me: Me; dismissable: boolean; folder?: string
       ];
     });
   };
-  const importBtn = h('button', {}, h('span', {}, 'Import…'), icon('arrow-down-s-line', 12));
-  importBtn.addEventListener('click', () => menu(importBtn, [
+  const importBtn = h('button', { class: 'menu-trigger', 'aria-expanded': 'false' }, h('span', {}, 'Import…'), icon('arrow-down-s-line', 12));
+  importBtn.addEventListener('click', () => toggleMenu(importBtn, [
     h('button', { onclick: importZip }, 'Project from .zip…'),
     h('button', { onclick: cloneRepo }, 'Clone a git repository…'),
   ]));
@@ -380,14 +380,14 @@ export function showShareDialog(id: string, me: Me, onSaved?: () => void): void 
       const copy = h('button', { class: 'share-copy', onclick: () => void copyText(link).then(() => toast('Link copied', 'ok', 1500), () => toast(link)) }, 'Copy link');
       if (!info.enabled) {
         body.append(h('p', { class: 'muted' }, 'Access control is off on this server: everyone who can reach it can open and edit every project.'));
-        actions.prepend(copy);
+        actions.append(copy);
         return;
       }
       if (!info.canManage) {
         body.append(
           h('p', { class: 'share-owner' }, `Owner: ${info.owner}`),
           h('p', {}, `${info.visibility === 'public' ? 'This project is public: everyone on this server can open it.' : 'This project is private; the owner shared it with you.'} ${info.role === 'view' ? 'You can view it, but not change it.' : 'You can edit it.'}`));
-        actions.prepend(copy);
+        actions.append(copy);
         return;
       }
       const known = await api<Array<{ login: string; name: string }>>('GET', '/api/users').catch(() => []);
@@ -461,7 +461,7 @@ export function showShareDialog(id: string, me: Me, onSaved?: () => void): void 
         h('section', { class: 'share-section' }, h('h3', {}, 'People with access'),
           h('div', { class: 'share-add' }, entry, newRole, h('button', { onclick: addEntry }, 'Add'), datalist), people),
         h('section', { class: 'share-section' }, h('h3', {}, 'General access'), h('div', { class: 'share-general' }, visibility, publicRole), note));
-      actions.prepend(copy);
+      actions.append(copy);
       actions.append(save);
     })().catch((err) => { body.textContent = `Could not load sharing: ${(err as Error).message}`; });
     return [h('h2', {}, `Share “${id.split('/').pop()}”`), body, actions];
