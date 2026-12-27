@@ -202,8 +202,14 @@ must not be exposed to the open internet.
   attached to their words while people type, are committed with every label
   (`.texwerk/comments.json`), and come along on request as **Project as .zip
   + comments** or **Compiled PDF with comments** (real PDF sticky notes).
-  Agents see them in `.texwerk/comments.md` and use `node .texwerk/tw
-  comments | comment | reply | resolve`.
+  Tick comments in the list and press **Prompt** to compose a prompt from
+  them: choose a saved prompt preset (or write one with `{{comments}}`),
+  preview it, then **Copy** it, **Send to Chat** (`@agent`) for an external
+  agent, or **Send to AI** as AI annotations for NeoSetzer's host agent.
+  Presets are shared in the project; agents see all threads in
+  `.texwerk/comments.md` and use `node .texwerk/tw comments [--all] [--id
+  <ids>] [--file <path>] [--json] | prompt [--id ...] [--preset ...] |
+  presets | comment | reply | resolve`.
 - **Chat.** The **Chat** tab next to **Comments** is a running conversation
   for the whole project, open to view-only people too. Enter sends,
   Shift+Enter starts a new line, `@` completes the names of the people here

@@ -719,6 +719,10 @@ runs. Treat open comments as review feedback addressed to whoever works on
 the text.
 
     node .texwerk/tw comments                         # open threads (--all for resolved too)
+    node .texwerk/tw comments --id ab12cd34           # just these threads (--file main.tex for one file)
+    node .texwerk/tw comments --json                  # raw threads as JSON
+    node .texwerk/tw prompt --id ab12cd34             # ready-made prompt for these comments
+    node .texwerk/tw prompt --all --preset "Fix comments"   # saved prompt preset (tw presets lists them)
     node .texwerk/tw reply <id> "Done — shortened."   # answer in a thread
     node .texwerk/tw resolve <id>                     # when it is addressed (reopen <id> undoes)
     node .texwerk/tw comment <file> <line> "text"     # comment on a whole line

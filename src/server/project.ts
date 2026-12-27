@@ -15,7 +15,7 @@ import {
   type AuthorInfo, type BinInfo, type CompileSummary, type HostControlInfo, type Identity, type ProjectSettings, type ServerEvent, type WebCompilePolicy,
 } from '../shared/protocol.ts';
 import { setYText } from '../shared/textDiff.ts';
-import { allThreads, type CommentMessage, type CommentThread, type ThreadMap } from '../shared/comments.ts';
+import { allPromptPresets, allThreads, type CommentMessage, type CommentPromptPreset, type CommentThread, type ThreadMap } from '../shared/comments.ts';
 import type { AiAnnotationStored } from '../shared/aiAnnotations.ts';
 import { chatArray, cleanMessage, findMentions, fromJsonl, toJsonl, type ChatMessage, type ChatRef } from '../shared/chat.ts';
 import { authorRuns } from '../shared/provenance.ts';
@@ -99,6 +99,8 @@ export class Project {
   readonly texts: Y.Map<Y.Text>;
   readonly bins: Y.Map<BinInfo>;
   readonly comments: Y.Map<ThreadMap>;
+  /** Saved prompt templates for turning comments into AI prompts. */
+  readonly commentPrompts: Y.Map<CommentPromptPreset>;
   /** NeoSetzer AI annotations (owned/reconciled with the host's AiAnnotations). */
   readonly aiAnnotations: Y.Map<AiAnnotationStored>;
   readonly aiAnnotationMeta: Y.Map<unknown>;
@@ -145,6 +147,7 @@ export class Project {
     this.texts = this.doc.getMap('text');
     this.bins = this.doc.getMap('bin');
     this.comments = this.doc.getMap('comments');
+    this.commentPrompts = this.doc.getMap('commentPrompts');
     this.aiAnnotations = this.doc.getMap('aiAnnotations');
     this.aiAnnotationMeta = this.doc.getMap('aiAnnotationMeta');
     this.chat = chatArray(this.doc);
@@ -210,6 +213,7 @@ export class Project {
     }
     await this.restoreLastCompile();
     await this.loadComments();
+    await this.loadPromptPresets();
     await this.loadChat();
 
     this.doc.on('update', (update: Uint8Array, origin: unknown) => {
@@ -221,6 +225,7 @@ export class Project {
     this.awareness.on('update', (changes: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) =>
       this.onAwareness(changes, origin));
     this.comments.observeDeep(() => this.scheduleCommentSave(300));
+    this.commentPrompts.observeDeep(() => this.schedulePromptSave(300));
     this.chat.observe(() => {
       this.scheduleChatSave(300);
       for (const wake of this.chatWaiters.splice(0)) wake();
@@ -827,13 +832,13 @@ export class Project {
   }
 
   /** Emits a compile request from a browser to the host instead of running latexmk. */
-  requestWebCompile(by: string, clean = false): { compile: CompileSummary; external: true; accepted: boolean; policy: WebCompilePolicy } {
-    if (this.webCompile === 'deny') {
-      return { compile: this.compile, external: true, accepted: false, policy: 'deny' };
-    }
+  requestWebCompile(by: string, clean = false): { compile: CompileSummary; external: true; accepted: boolean; policy: WebCompilePolicy; id: string } {
     const id = randomUUID();
+    if (this.webCompile === 'deny') {
+      return { compile: this.compile, external: true, accepted: false, policy: 'deny', id };
+    }
     this.broadcastEvent({ t: 'compile_request', id, by, clean });
-    return { compile: this.compile, external: true, accepted: true, policy: this.webCompile };
+    return { compile: this.compile, external: true, accepted: true, policy: this.webCompile, id };
   }
 
   private scheduleAutoCompile(): void {
@@ -1158,6 +1163,92 @@ export class Project {
         messages.insert(index, [{ ...message, text, edited: Date.now() }]);
       }
     }, { author: login });
+  }
+
+  // ----------------------------------------------------------- comment prompts
+
+  private promptSaveTimer: NodeJS.Timeout | null = null;
+
+  private promptsFile(): string {
+    return join(this.dir, '.texwerk', 'prompt-presets.json');
+  }
+
+  private schedulePromptSave(delay: number): void {
+    if (this.promptSaveTimer) return;
+    this.promptSaveTimer = setTimeout(() => {
+      this.promptSaveTimer = null;
+      this.savePromptPresets();
+    }, delay);
+  }
+
+  /** prompt-presets.json: local project state, readable and diffable. */
+  savePromptPresets(): void {
+    if (this.promptSaveTimer) { clearTimeout(this.promptSaveTimer); this.promptSaveTimer = null; }
+    const presets = allPromptPresets(this.doc).sort((a, b) => a.createdAt - b.createdAt);
+    if (!presets.length && !existsSync(this.promptsFile())) return;
+    mkdirSync(join(this.dir, '.texwerk'), { recursive: true });
+    const tmp = `${this.promptsFile()}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(presets, null, 2)}\n`);
+    renameSync(tmp, this.promptsFile());
+  }
+
+  async loadPromptPresets(): Promise<void> {
+    if (!existsSync(this.promptsFile())) return;
+    let presets: CommentPromptPreset[];
+    try {
+      presets = JSON.parse(await readFile(this.promptsFile(), 'utf8'));
+      if (!Array.isArray(presets)) throw new Error('not a list');
+    } catch (err) {
+      console.error(`[${this.name}] prompt-presets.json unreadable, keeping current presets:`, (err as Error).message);
+      return;
+    }
+    this.doc.transact(() => {
+      for (const key of [...this.commentPrompts.keys()]) this.commentPrompts.delete(key);
+      for (const p of presets) {
+        if (p && typeof p === 'object' && p.id && p.name && p.template) this.commentPrompts.set(p.id, p);
+      }
+    }, { author: 'disk' });
+  }
+
+  private cleanPromptPreset(name: string, template: string): { name: string; template: string } {
+    const cleanName = name.trim().slice(0, 100);
+    const cleanTemplate = template.trim().slice(0, 10_000);
+    if (!cleanName) throw new Error('a preset needs a name');
+    if (!cleanTemplate) throw new Error('a preset needs a template');
+    return { name: cleanName, template: cleanTemplate };
+  }
+
+  createPromptPreset(name: string, template: string, author: string, login: string): string {
+    const clean = this.cleanPromptPreset(name, template);
+    const lower = clean.name.toLowerCase();
+    for (const p of allPromptPresets(this.doc)) {
+      if (p.name.toLowerCase() === lower) throw new Error(`a preset named "${clean.name}" already exists`);
+    }
+    let id = randomUUID().slice(0, 8);
+    while (this.commentPrompts.has(id)) id = randomUUID().slice(0, 8);
+    const now = Date.now();
+    this.doc.transact(() => {
+      this.commentPrompts.set(id, { id, ...clean, author, login, createdAt: now, updatedAt: now });
+    }, { author });
+    return id;
+  }
+
+  updatePromptPreset(id: string, patch: { name?: string; template?: string }, author: string): void {
+    const old = this.commentPrompts.get(id);
+    if (!old) throw new Error('no such preset');
+    const clean = this.cleanPromptPreset(patch.name ?? old.name, patch.template ?? old.template);
+    const lower = clean.name.toLowerCase();
+    for (const p of allPromptPresets(this.doc)) {
+      if (p.id !== id && p.name.toLowerCase() === lower) throw new Error(`a preset named "${clean.name}" already exists`);
+    }
+    this.doc.transact(() => {
+      this.commentPrompts.set(id, { ...old, ...clean, updatedAt: Date.now() });
+    }, { author });
+  }
+
+  deletePromptPreset(id: string, author: string): void {
+    if (!this.commentPrompts.has(id)) throw new Error('no such preset');
+    this.doc.transact(() => this.commentPrompts.delete(id), { author });
   }
 
   // ----------------------------------------------------- NeoSetzer AI annotations

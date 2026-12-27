@@ -704,3 +704,30 @@ test('deleting an open project\'s folder on disk does not crash the server', asy
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('comment prompts: selection, placeholders and digest', async () => {
+  const { renderCommentPrompt, selectCommentThreads, DEFAULT_PROMPT_TEMPLATE } = await import('../src/shared/comments.ts');
+  const mk = (id: string, path: string, line: number, resolved = false) => ({
+    id, path, from: 0, to: 4, line, quote: 'word', author: 'Ann', login: 'ann@x', createdAt: 1,
+    resolved, messages: [{ id: `${id}m`, author: 'Ann', login: 'ann@x', ts: 1700000000000, text: `fix ${id}` }],
+  });
+  const threads = [mk('aa', 'main.tex', 2), mk('bb', 'main.tex', 5, true), mk('cc', 'sec.tex', 1)];
+  assert.deepEqual(selectCommentThreads(threads).map((t) => t.id), ['aa', 'cc']);
+  assert.deepEqual(selectCommentThreads(threads, { all: true }).map((t) => t.id), ['aa', 'cc', 'bb']);
+  assert.deepEqual(selectCommentThreads(threads, { file: 'main.tex', all: true }).map((t) => t.id), ['aa', 'bb']);
+  assert.deepEqual(selectCommentThreads(threads, { ids: ['bb', 'cc'] }).map((t) => t.id), ['cc', 'bb']);
+  assert.throws(() => selectCommentThreads(threads, { ids: ['nope'] }), /no such comment/);
+
+  const prompt = renderCommentPrompt(DEFAULT_PROMPT_TEMPLATE, 'Paper', [threads[0]]);
+  assert.ok(prompt.includes('### [aa] main.tex:2'));
+  assert.ok(prompt.includes('> word'));
+  assert.ok(prompt.includes('fix aa'));
+  assert.ok(!prompt.includes('{{comments}}'));
+
+  const custom = renderCommentPrompt('Project {{project}}: {{count}} thread(s) {{ids}} in {{files}}\n{{comments}}', 'Paper', [threads[0], threads[2]]);
+  assert.ok(custom.startsWith('Project Paper: 2 thread(s) aa, cc in main.tex, sec.tex'));
+  assert.ok(custom.includes('### [aa]') && custom.includes('### [cc]'));
+
+  const appended = renderCommentPrompt('Fix these:', 'Paper', [threads[0]]);
+  assert.ok(appended.startsWith('Fix these:\n\n### [aa]'));
+});

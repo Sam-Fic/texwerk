@@ -31,6 +31,15 @@ const getChat = async (since, wait) => {
   return j.messages;
 };
 const opt = (flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
+const optList = (flag) => {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === flag && i + 1 < args.length) {
+      for (const part of String(args[i + 1]).split(',')) if (part.trim()) out.push(part.trim());
+    }
+  }
+  return out;
+};
 const post = async (body) => {
   const r = await fetch(commentsUrl, { method: 'POST', headers: { 'x-texwerk-bridge': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const j = await r.json();
@@ -49,13 +58,79 @@ const show = (c) => {
     const r = await fetch(commentsUrl, { headers });
     const j = await r.json();
     if (!r.ok) { console.error(j.error); process.exit(1); }
-    const list = j.threads.filter((t) => args.includes('--all') || !t.resolved);
+    const ids = optList('--id');
+    const file = opt('--file');
+    let list;
+    if (ids.length) {
+      const byId = new Map(j.threads.map((t) => [t.id, t]));
+      list = [];
+      for (const id of ids) {
+        const t = byId.get(id);
+        if (!t) { console.error('no such comment: ' + id); process.exit(1); }
+        if (!list.includes(t)) list.push(t);
+      }
+    } else {
+      list = j.threads.filter((t) => (args.includes('--all') || !t.resolved) && (!file || t.path === file));
+    }
+    if (args.includes('--json')) { console.log(JSON.stringify(list, null, 2)); return; }
     if (!list.length) console.log(args.includes('--all') ? 'No comments.' : 'No open comments.');
     for (const t of list) {
       console.log('[' + t.id + '] ' + (t.line ? t.path + ':' + t.line : t.path + ' (text deleted)') + (t.resolved ? '  (resolved)' : ''));
       console.log('  > ' + t.quote.split('\\n').join('\\n  > '));
       for (const m of t.messages) console.log('  ' + m.author + ': ' + m.text.split('\\n').join('\\n    '));
       console.log('');
+    }
+    return;
+  }
+  if (cmd === 'prompt') {
+    const ids = optList('--id');
+    const file = opt('--file');
+    const preset = opt('--preset');
+    const template = opt('--template');
+    const body = {
+      ...(ids.length ? { ids } : {}),
+      ...(file ? { file } : {}),
+      ...(args.includes('--all') ? { all: true } : {}),
+      ...(preset ? { preset } : {}),
+      ...(template ? { template } : {}),
+    };
+    const url = cfg.origin + '/api/comment-prompt?project=' + encodeURIComponent(cfg.project) + name;
+    const r = await fetch(url, { method: 'POST', headers: { 'x-texwerk-bridge': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!r.ok) { console.error(j.error); process.exit(1); }
+    console.log(args.includes('--json') ? JSON.stringify(j, null, 2) : j.prompt);
+    return;
+  }
+  if (cmd === 'presets') {
+    const presetsUrl = cfg.origin + '/api/prompt-presets?project=' + encodeURIComponent(cfg.project) + name;
+    const action = args[0];
+    if (action === 'add') {
+      const pname = args[1];
+      const template = args.slice(2).join(' ');
+      if (!pname || !template) { console.error('usage: tw presets add <name> "template"'); process.exit(2); }
+      const r = await fetch(presetsUrl, { method: 'POST', headers: { 'x-texwerk-bridge': '1', 'content-type': 'application/json' }, body: JSON.stringify({ op: 'create', name: pname, template }) });
+      const j = await r.json();
+      if (!r.ok) { console.error(j.error); process.exit(1); }
+      console.log('created ' + j.id);
+      return;
+    }
+    if (action === 'delete') {
+      const id = args[1];
+      if (!id) { console.error('usage: tw presets delete <id>'); process.exit(2); }
+      const r = await fetch(presetsUrl, { method: 'POST', headers: { 'x-texwerk-bridge': '1', 'content-type': 'application/json' }, body: JSON.stringify({ op: 'delete', id }) });
+      const j = await r.json();
+      if (!r.ok) { console.error(j.error); process.exit(1); }
+      console.log('ok');
+      return;
+    }
+    const r = await fetch(presetsUrl, { headers });
+    const j = await r.json();
+    if (!r.ok) { console.error(j.error); process.exit(1); }
+    if (args.includes('--json')) { console.log(JSON.stringify(j.presets, null, 2)); return; }
+    if (!j.presets.length) { console.log('No presets. Add one with: node .texwerk/tw presets add "Name" "instruction {{comments}}"'); return; }
+    for (const p of j.presets) {
+      console.log('[' + p.id + '] ' + p.name);
+      console.log('  ' + p.template.split('\\n').join('\\n  '));
     }
     return;
   }
@@ -108,7 +183,9 @@ const show = (c) => {
   if (cmd === 'help' || cmd === '-h' || cmd === '--help') {
     console.log([
       'node .texwerk/tw compile [--timeout <seconds>] | log | status',
-      'node .texwerk/tw comments [--all] | comment <file> <line> "text" [--quote "words"] | reply <id> "text" | resolve <id> | reopen <id>',
+      'node .texwerk/tw comments [--all] [--id <ids>] [--file <path>] [--json] | comment <file> <line> "text" [--quote "words"] | reply <id> "text" | resolve <id> | reopen <id>',
+      'node .texwerk/tw prompt [--id <ids>] [--file <path>] [--all] [--preset <name|id>] [--template "text"] [--json]',
+      'node .texwerk/tw presets [--json] | presets add <name> "template" | presets delete <id>',
       'node .texwerk/tw chat [--since <id>]          print the chat',
       'node .texwerk/tw chat --wait [--all]          wait for the next message to @agent (--all: any message by a person)',
       'node .texwerk/tw say "text" [--ref file:line | --ref comment:<id>]',

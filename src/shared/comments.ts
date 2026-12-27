@@ -47,6 +47,20 @@ export interface CommentThread {
 /** Field names inside a thread's Y.Map. */
 export type ThreadMap = Y.Map<unknown>;
 
+/** A saved prompt template, shared in the project's Y.Doc (`commentPrompts`). */
+export interface CommentPromptPreset {
+  id: string;
+  name: string;
+  /** Instruction text; supports {{comments}}, {{project}}, {{count}}, {{ids}}, {{files}}. */
+  template: string;
+  author: string;
+  login: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const DEFAULT_PROMPT_TEMPLATE = 'Please address the following comments:\n\n{{comments}}';
+
 export function threadFromY(id: string, t: ThreadMap, doc: Y.Doc): CommentThread {
   const path = String(t.get('path') ?? '');
   const ytext = doc.getMap<Y.Text>('text').get(path);
@@ -105,6 +119,15 @@ export function sortThreads(threads: CommentThread[]): CommentThread[] {
   });
 }
 
+/** One thread as markdown lines, shared by comments.md and prompt rendering. */
+export function threadMarkdownLines(t: CommentThread): string[] {
+  const where = t.line !== null ? `${t.path}:${t.line}` : `${t.path} (commented text was deleted)`;
+  const lines = [`### [${t.id}] ${where}${t.resolved ? ` — resolved by ${t.resolvedBy ?? '?'}` : ''}`, ''];
+  lines.push(...t.quote.split('\n').map((l) => `> ${l}`), '');
+  for (const m of t.messages) lines.push(`- **${m.author}** (${new Date(m.ts).toISOString().slice(0, 16).replace('T', ' ')}): ${m.text.replace(/\n/g, '\n  ')}`);
+  return lines;
+}
+
 /** A readable digest of all threads, for agents and the zip download. */
 export function commentsMarkdown(project: string, threads: CommentThread[]): string {
   const lines = [`# Comments on ${project}`, ''];
@@ -115,12 +138,69 @@ export function commentsMarkdown(project: string, threads: CommentThread[]): str
     if (!list.length) continue;
     lines.push(`## ${title}`, '');
     for (const t of list) {
-      const where = t.line !== null ? `${t.path}:${t.line}` : `${t.path} (commented text was deleted)`;
-      lines.push(`### [${t.id}] ${where}${t.resolved ? ` — resolved by ${t.resolvedBy ?? '?'}` : ''}`, '');
-      lines.push(...t.quote.split('\n').map((l) => `> ${l}`), '');
-      for (const m of t.messages) lines.push(`- **${m.author}** (${new Date(m.ts).toISOString().slice(0, 16).replace('T', ' ')}): ${m.text.replace(/\n/g, '\n  ')}`);
-      lines.push('');
+      lines.push(...threadMarkdownLines(t), '');
     }
   }
   return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Pick threads for a prompt: explicit ids win (resolved ones included),
+ * otherwise filter by file, open only unless `all` is set.
+ */
+export function selectCommentThreads(
+  threads: CommentThread[],
+  sel: { ids?: string[]; file?: string; all?: boolean } = {},
+): CommentThread[] {
+  const ids = (sel.ids ?? []).map((id) => String(id).trim()).filter(Boolean);
+  if (ids.length) {
+    const byId = new Map(threads.map((t) => [t.id, t]));
+    const out: CommentThread[] = [];
+    for (const id of ids) {
+      const t = byId.get(id);
+      if (!t) throw new Error(`no such comment: ${id}`);
+      if (!out.includes(t)) out.push(t);
+    }
+    return sortThreads(out);
+  }
+  let list = threads.filter((t) => sel.all || !t.resolved);
+  if (sel.file) list = list.filter((t) => t.path === sel.file);
+  return sortThreads(list);
+}
+
+/** Render a prompt template with the selected threads. */
+export function renderCommentPrompt(template: string, project: string, threads: CommentThread[]): string {
+  const sorted = sortThreads(threads);
+  const digest = sorted.map((t) => threadMarkdownLines(t).join('\n')).join('\n\n').trim();
+  const vars: Record<string, string> = {
+    comments: digest,
+    project,
+    count: String(sorted.length),
+    ids: sorted.map((t) => t.id).join(', '),
+    files: [...new Set(sorted.map((t) => t.path))].join(', '),
+  };
+  const base = template.trim() || DEFAULT_PROMPT_TEMPLATE;
+  const withComments = base.includes('{{comments}}') ? base : `${base}\n\n{{comments}}`;
+  return withComments.replace(/\{\{(comments|project|count|ids|files)\}\}/g, (_, key: string) => vars[key]);
+}
+
+export function allPromptPresets(doc: Y.Doc): CommentPromptPreset[] {
+  const out: CommentPromptPreset[] = [];
+  for (const [id, raw] of doc.getMap<unknown>('commentPrompts')) {
+    if (!raw || typeof raw !== 'object') continue;
+    const p = raw as Partial<CommentPromptPreset>;
+    const name = String(p.name ?? '').trim();
+    const template = String(p.template ?? '');
+    if (!name || !template.trim()) continue;
+    out.push({
+      id,
+      name,
+      template,
+      author: String(p.author ?? ''),
+      login: String(p.login ?? ''),
+      createdAt: Number(p.createdAt ?? 0),
+      updatedAt: Number(p.updatedAt ?? 0),
+    });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
 }

@@ -1,7 +1,10 @@
 import type * as Y from 'yjs';
-import { allThreads, sortThreads, type CommentThread } from '@shared/comments.ts';
+import {
+  allPromptPresets, allThreads, DEFAULT_PROMPT_TEMPLATE, renderCommentPrompt, sortThreads,
+  type CommentPromptPreset, type CommentThread,
+} from '@shared/comments.ts';
 import { colorFor } from '@shared/files.ts';
-import { api, confirmDialog, copyText, formatTime, h, toast } from './ui.ts';
+import { api, confirmDialog, copyText, dialog, formatTime, h, prompt, toast } from './ui.ts';
 import { icon } from './icons.ts';
 
 /**
@@ -17,6 +20,8 @@ export interface CommentsOptions {
   doc: Y.Doc;
   me: () => { login: string; name: string };
   canModerate: () => boolean;
+  /** Whether this user may dispatch AI annotations to the host's AI agent (edit role). */
+  canSendAi: () => boolean;
   /** Jump to a thread's text in the editor (opening the file). */
   reveal: (thread: CommentThread) => void;
   /** Called whenever the set of threads changes. */
@@ -33,6 +38,8 @@ export class Comments {
   private popover: HTMLElement | null = null;
   private popoverThread: string | null = null;
   private selected: string | null = null;
+  private selectedIds = new Set<string>();
+  private promptBtn: HTMLButtonElement | null = null;
   show = true;
 
   constructor(opts: CommentsOptions) {
@@ -95,6 +102,9 @@ export class Comments {
 
   private refresh(): void {
     this.threads = sortThreads(allThreads(this.opts.doc));
+    const alive = new Set(this.threads.map((t) => t.id));
+    for (const id of [...this.selectedIds]) if (!alive.has(id)) this.selectedIds.delete(id);
+    this.updatePromptButton();
     this.renderPanel();
     if (this.popoverThread) {
       const t = this.threads.find((x) => x.id === this.popoverThread);
@@ -118,7 +128,23 @@ export class Comments {
 
   private threadBody(t: CommentThread, inPopover: boolean): Node[] {
     const me = this.opts.me();
+    const select = inPopover ? null : h('input', {
+      type: 'checkbox',
+      class: 'thread-select',
+      title: 'Select this comment for a prompt',
+      'aria-label': `Select comment ${t.id}`,
+    }) as HTMLInputElement;
+    if (select) {
+      select.checked = this.selectedIds.has(t.id);
+      select.addEventListener('click', (e) => e.stopPropagation());
+      select.addEventListener('change', () => {
+        if (select.checked) this.selectedIds.add(t.id);
+        else this.selectedIds.delete(t.id);
+        this.updatePromptButton();
+      });
+    }
     const head = h('div', { class: 'thread-head' },
+      select ? h('label', { class: 'thread-check' }, select) : null,
       h('span', { class: 'thread-where', title: 'Go to the text' },
         t.from === null ? `${t.path} · text deleted` : `${t.path}:${t.line}`),
       h('span', { class: 'spacer' }),
@@ -252,6 +278,182 @@ export class Comments {
     if (id) this.panel.querySelector(`.thread-card[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
   }
 
+  private updatePromptButton(): void {
+    const btn = this.promptBtn;
+    if (!btn) return;
+    const n = this.selectedIds.size;
+    btn.disabled = n === 0;
+    btn.textContent = n ? `Prompt (${n})` : 'Prompt';
+    btn.title = n ? 'Compose a prompt from the selected comments for an AI' : 'Select comments below to build a prompt';
+  }
+
+  private openPromptDialog(): void {
+    const threads = this.threads.filter((t) => this.selectedIds.has(t.id));
+    if (!threads.length) { toast('Select some comments first.', 'bad'); return; }
+    const project = this.opts.project();
+    const me = this.opts.me();
+    let presets: CommentPromptPreset[] = allPromptPresets(this.opts.doc);
+    let currentPresetId = '';
+
+    const templateBox = h('textarea', {
+      class: 'prompt-template',
+      rows: '4',
+      placeholder: 'Instructions for the AI. {{comments}} inserts the selected threads.',
+    }) as HTMLTextAreaElement;
+    templateBox.value = DEFAULT_PROMPT_TEMPLATE;
+    templateBox.addEventListener('keydown', (e) => e.stopPropagation());
+
+    const presetSelect = h('select', { class: 'prompt-preset', title: 'Saved prompt preset' }) as HTMLSelectElement;
+    presetSelect.addEventListener('keydown', (e) => e.stopPropagation());
+    const saveBtn = h('button', { class: 'ghost icon', title: 'Save the instruction as a preset' }, 'Save preset');
+    const deleteBtn = h('button', { class: 'ghost icon', title: 'Delete the selected preset' }, 'Delete');
+    const preview = h('pre', { class: 'prompt-preview' });
+    const copyBtn = h('button', { class: 'ghost icon', title: 'Copy the prompt' }, 'Copy');
+    const chatBtn = h('button', { class: 'ghost icon', title: 'Send the prompt to the project chat, addressed to @agent' }, 'Send to Chat');
+    const aiBtn = h('button', {
+      class: 'primary',
+      title: this.opts.canSendAi()
+        ? 'Create AI annotations for these comments and send them to the host AI'
+        : 'Add AI annotations for these comments to the AI tab',
+    }, this.opts.canSendAi() ? 'Send to AI' : 'To AI tab');
+
+    const finalPrompt = () => renderCommentPrompt(templateBox.value, project, threads);
+    const updatePreview = () => { preview.textContent = finalPrompt(); };
+
+    const canEditCurrent = () => {
+      if (!currentPresetId) return true;
+      const p = presets.find((x) => x.id === currentPresetId);
+      return !p || p.login === me.login || this.opts.canModerate();
+    };
+
+    const refreshPresetControls = () => {
+      const preset = presets.find((p) => p.id === currentPresetId) ?? null;
+      saveBtn.disabled = !canEditCurrent();
+      deleteBtn.disabled = !preset || !canEditCurrent();
+      saveBtn.title = preset ? 'Update this preset with the instruction above' : 'Save the instruction above as a new preset';
+    };
+
+    const renderPresetOptions = (keep: string) => {
+      currentPresetId = keep && presets.some((p) => p.id === keep) ? keep : '';
+      presetSelect.replaceChildren(
+        h('option', { value: '', selected: currentPresetId === '' }, 'Default'),
+        ...presets.map((p) => h('option', { value: p.id, selected: p.id === currentPresetId }, p.name)),
+      );
+      refreshPresetControls();
+    };
+
+    renderPresetOptions('');
+
+    presetSelect.addEventListener('change', () => {
+      currentPresetId = presetSelect.value;
+      const p = presets.find((x) => x.id === currentPresetId);
+      templateBox.value = p ? p.template : DEFAULT_PROMPT_TEMPLATE;
+      refreshPresetControls();
+      updatePreview();
+    });
+    templateBox.addEventListener('input', updatePreview);
+
+    dialog((close) => {
+      saveBtn.addEventListener('click', async () => {
+        const template = templateBox.value.trim() || DEFAULT_PROMPT_TEMPLATE;
+        const preset = presets.find((x) => x.id === currentPresetId);
+        if (preset) {
+          try {
+            await api('POST', `/api/prompt-presets?project=${encodeURIComponent(project)}`, { op: 'update', id: preset.id, template });
+            toast('Preset updated', 'ok', 1600);
+            presets = allPromptPresets(this.opts.doc);
+            if (!presets.some((x) => x.id === preset.id)) {
+              presets = [...presets, { ...preset, template, updatedAt: Date.now() }].sort((a, b) => a.name.localeCompare(b.name));
+            }
+            renderPresetOptions(preset.id);
+            updatePreview();
+          } catch (err) { toast((err as Error).message, 'bad'); }
+          return;
+        }
+        const name = await prompt('Save prompt preset', 'Everyone in this project can use this instruction.', '', 'Save');
+        if (!name) return;
+        try {
+          const res = await api<{ id: string }>('POST', `/api/prompt-presets?project=${encodeURIComponent(project)}`, { op: 'create', name, template });
+          toast('Preset saved', 'ok', 1600);
+          presets = allPromptPresets(this.opts.doc);
+          if (!presets.some((x) => x.id === res.id)) {
+            const now = Date.now();
+            presets = [...presets, { id: res.id, name, template, author: me.name, login: me.login, createdAt: now, updatedAt: now }]
+              .sort((a, b) => a.name.localeCompare(b.name));
+          }
+          renderPresetOptions(res.id);
+          updatePreview();
+        } catch (err) { toast((err as Error).message, 'bad'); }
+      });
+
+      deleteBtn.addEventListener('click', async () => {
+        const preset = presets.find((x) => x.id === currentPresetId);
+        if (!preset) return;
+        if (!await confirmDialog('Delete preset', `Delete the prompt preset "${preset.name}"?`, 'Delete', true)) return;
+        try {
+          await api('POST', `/api/prompt-presets?project=${encodeURIComponent(project)}`, { op: 'delete', id: preset.id });
+          toast('Preset deleted', 'ok', 1600);
+          presets = allPromptPresets(this.opts.doc).filter((x) => x.id !== preset.id);
+          templateBox.value = DEFAULT_PROMPT_TEMPLATE;
+          renderPresetOptions('');
+          updatePreview();
+        } catch (err) { toast((err as Error).message, 'bad'); }
+      });
+
+      copyBtn.addEventListener('click', () => {
+        const text = finalPrompt();
+        void copyText(text).then(() => toast('Prompt copied', 'ok', 1500), () => toast('Could not copy the prompt', 'bad'));
+      });
+
+      chatBtn.addEventListener('click', async () => {
+        const text = `@agent\n${finalPrompt()}`.slice(0, 20_000);
+        chatBtn.disabled = true;
+        try {
+          await api('POST', `/api/chat?project=${encodeURIComponent(project)}`, { text });
+          toast('Sent to chat', 'ok', 1800);
+          close();
+        } catch (err) { toast((err as Error).message, 'bad'); }
+        chatBtn.disabled = false;
+      });
+
+      aiBtn.addEventListener('click', async () => {
+        const anchored = threads.filter((t) => t.from !== null && t.to !== null);
+        if (!anchored.length) { toast('The commented text of every selected thread was deleted.', 'bad'); return; }
+        aiBtn.disabled = true;
+        try {
+          const created: string[] = [];
+          for (const t of anchored) {
+            const comment = renderCommentPrompt(templateBox.value, project, [t]);
+            const res = await api<{ id: string }>('POST', `/api/ai-annotations?project=${encodeURIComponent(project)}`, {
+              op: 'create', path: t.path, from: t.from, to: t.to, comment, preset: null,
+            });
+            created.push(res.id);
+          }
+          if (this.opts.canSendAi()) {
+            await api('POST', `/api/ai-annotations?project=${encodeURIComponent(project)}`, { op: 'send', ids: created });
+            toast(`Sent ${created.length} AI annotation${created.length === 1 ? '' : 's'} to the AI`, 'ok', 2200);
+          } else {
+            toast(`Added ${created.length} AI annotation${created.length === 1 ? '' : 's'} to the AI tab`, 'ok', 2200);
+          }
+          if (anchored.length < threads.length) toast(`${threads.length - anchored.length} thread(s) skipped: their commented text was deleted.`);
+          close();
+        } catch (err) { toast((err as Error).message, 'bad'); }
+        aiBtn.disabled = false;
+      });
+
+      updatePreview();
+      return [
+        h('h2', {}, 'Prompt from comments'),
+        h('p', { class: 'muted' }, `${threads.length} selected comment${threads.length === 1 ? '' : 's'} · ${threads.map((t) => t.id).join(', ')}`),
+        h('div', { class: 'row prompt-preset-row' }, presetSelect, h('div', { class: 'prompt-preset-actions' }, saveBtn, deleteBtn)),
+        templateBox,
+        h('p', { class: 'muted prompt-hint' }, 'Placeholders: {{comments}} (selected threads), {{project}}, {{count}}, {{ids}}, {{files}}. Without {{comments}}, the threads are appended at the end.'),
+        h('details', { class: 'prompt-preview-wrap' }, h('summary', {}, 'Preview prompt'), preview),
+        h('div', { class: 'prompt-actions' }, h('button', { onclick: close }, 'Close'), copyBtn, chatBtn, aiBtn),
+      ];
+    }, { wide: true });
+  }
+
   private renderPanel(): void {
     const open = this.threads.filter((t) => !t.resolved);
     const resolved = this.threads.filter((t) => t.resolved);
@@ -262,6 +464,12 @@ export class Comments {
       h('option', { value: 'open', selected: this.filter === 'open' }, `Open (${open.length})`),
       h('option', { value: 'all', selected: this.filter === 'all' }, `All (${this.threads.length})`));
     filter.addEventListener('change', () => { this.filter = filter.value as 'open' | 'all'; this.renderPanel(); });
+    const promptBtn = h('button', {
+      class: 'ghost icon prompt-open',
+      disabled: this.selectedIds.size === 0,
+      title: this.selectedIds.size ? 'Compose a prompt from the selected comments for an AI' : 'Select comments below to build a prompt',
+      onclick: () => this.openPromptDialog(),
+    }, this.selectedIds.size ? `Prompt (${this.selectedIds.size})` : 'Prompt');
     const cards: Node[] = [];
     const list = this.filter === 'open' ? open : [...open, ...resolved];
     if (!list.length) {
@@ -273,7 +481,7 @@ export class Comments {
       if (t.resolved && !resolvedHeading) { cards.push(h('div', { class: 'comments-section' }, 'Resolved')); resolvedHeading = true; }
       const card = h('div', { class: `thread-card${t.resolved ? ' resolved' : ''}${t.id === this.selected ? ' selected' : ''}`, 'data-id': t.id }, ...this.threadBody(t, false));
       card.addEventListener('click', (e) => {
-        if ((e.target as HTMLElement).closest('button, textarea, a')) return;
+        if ((e.target as HTMLElement).closest('button, textarea, a, input, .thread-check')) return;
         this.select(t.id);
         this.opts.reveal(t);
       });
@@ -283,8 +491,9 @@ export class Comments {
     // Keep a reply being typed across live updates.
     const typing = this.panel.contains(document.activeElement) && (document.activeElement as HTMLElement).classList.contains('reply-box');
     if (typing) return;
+    this.promptBtn = promptBtn;
     const listEl = h('div', { class: 'comments-list' }, ...cards);
-    this.panel.replaceChildren(h('div', { class: 'comments-bar' }, filter, h('span', { class: 'spacer' }), toggle), listEl);
+    this.panel.replaceChildren(h('div', { class: 'comments-bar' }, filter, promptBtn, h('span', { class: 'spacer' }), toggle), listEl);
     listEl.scrollTop = scroll;
   }
 }

@@ -22,7 +22,7 @@ import {
 import { itemPath, listTrash, moveToTrash, restoreFromTrash, ROOT_TRASH, validTrashId, type TrashMeta } from './trash.ts';
 import { Project, type Conn } from './project.ts';
 import { readZip, writeZip } from './zip.ts';
-import { allThreads, commentsMarkdown, sortThreads } from '../shared/comments.ts';
+import { allPromptPresets, allThreads, commentsMarkdown, DEFAULT_PROMPT_TEMPLATE, renderCommentPrompt, selectCommentThreads, sortThreads } from '../shared/comments.ts';
 import { aiAgentEnabled, aiPresets, allAiAnnotations } from '../shared/aiAnnotations.ts';
 import { messagesSince, parseRef, type ChatRef } from '../shared/chat.ts';
 import { annotatePdf, pdfPosition } from './pdfComments.ts';
@@ -126,6 +126,33 @@ async function readJson<T>(request: IncomingMessage): Promise<T> {
 function json(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
   response.end(JSON.stringify(body));
+}
+
+/**
+ * Ask NeoSetzer's host process to run its precise SyncTeX chain (origins / shadow
+ * synctex / line repair / character alignment) on the exact PDF bytes the
+ * browser is showing. Returns null only when the bridge itself is unreachable,
+ * so the caller can fall back to the local CLI.
+ */
+async function queryHostSynctex(
+  options: ServerOptions, project: Project, path: string,
+  payload: Record<string, unknown>, timeoutMs = 15_000,
+): Promise<Record<string, unknown> | null> {
+  if (!project.externalCompile || !options.agentBridgeUrl || !options.agentBridgeToken) return null;
+  try {
+    const r = await fetch(`${options.agentBridgeUrl}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${options.agentBridgeToken}` },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!r.ok) return null;
+    const data = await r.json() as Record<string, unknown>;
+    if (data.handled !== true) return null;
+    return data;
+  } catch {
+    return null;
+  }
 }
 
 function contentDisposition(kind: 'inline' | 'attachment', name: string): string {
@@ -902,7 +929,7 @@ export async function startServer(options: ServerOptions) {
     const role = await requireRole(identity, projectParam ?? '', 'view');
     const project = await getProject(projectParam);
     // Commenting is open to viewers, like "commenter" in Google Docs.
-    const reads = method === 'GET' || ['/api/compile', '/api/timing', '/api/synctex/edit', '/api/synctex/view', '/api/synctex/lines', '/api/comments', '/api/chat', '/api/ai-annotations'].includes(path);
+    const reads = method === 'GET' || ['/api/compile', '/api/timing', '/api/synctex/edit', '/api/synctex/view', '/api/synctex/lines', '/api/comments', '/api/comment-prompt', '/api/prompt-presets', '/api/chat', '/api/ai-annotations'].includes(path);
     if (!reads && role === 'view') throw new HttpError(403, 'you have view-only access to this project');
     const bodyPath = (p: unknown) => {
       const clean = cleanPath(String(p ?? ''));
@@ -950,7 +977,23 @@ export async function startServer(options: ServerOptions) {
 
     if (path === '/api/compile' && method === 'POST') {
       if (project.externalCompile) {
-        return json(response, 200, project.requestWebCompile(who, url.searchParams.get('clean') === '1'));
+        const clean = url.searchParams.get('clean') === '1';
+        const result = project.requestWebCompile(who, clean);
+        // NeoSetzer's sidecar only subscribes to the primary project's WS, so
+        // compile requests for additional shared projects would otherwise go
+        // unheard. Notify the host loopback bridge directly as well; the host
+        // dedupes by request id when both paths deliver the primary request.
+        if (result.accepted && options.agentBridgeUrl && options.agentBridgeToken) {
+          try {
+            await fetch(`${options.agentBridgeUrl}/compile-request`, {
+              method: 'POST',
+              headers: { authorization: `Bearer ${options.agentBridgeToken}`, 'content-type': 'application/json' },
+              body: JSON.stringify({ project: project.name, id: result.id, by: who, clean }),
+              signal: AbortSignal.timeout(5000),
+            });
+          } catch { /* primary project still has the WS broadcast path */ }
+        }
+        return json(response, 200, result);
       }
       const done = project.requestCompile(who, url.searchParams.get('clean') === '1');
       if (url.searchParams.get('wait') === '1') {
@@ -1026,6 +1069,18 @@ export async function startServer(options: ServerOptions) {
       const page = Number(url.searchParams.get('page'));
       const x = Number(url.searchParams.get('x'));
       const y = Number(url.searchParams.get('y'));
+      const viaHost = await queryHostSynctex(options, project, '/synctex/backward', {
+        project: project.name, pdfPath: project.lastPdf, pdfRelPath: project.relative(project.lastPdf), mainFile: project.settings.mainFile,
+        page, x, y,
+      });
+      if (viaHost) {
+        return json(response, 200, {
+          file: (viaHost.file as string | null) ?? null,
+          ...(viaHost.line ? { line: viaHost.line } : {}),
+          ...(typeof viaHost.column === 'number' ? { column: viaHost.column } : {}),
+          ...(viaHost.reason ? { reason: viaHost.reason } : {}),
+        });
+      }
       const out = await synctex(project.dir, ['edit', '-o', `${page}:${x}:${y}:${project.lastPdf}`]);
       const input = /^Input:(.*)$/m.exec(out)?.[1];
       const line = Number(/^Line:(\d+)/m.exec(out)?.[1] ?? 0);
@@ -1038,6 +1093,16 @@ export async function startServer(options: ServerOptions) {
       if (!project.lastPdf) return json(response, 200, { page: null });
       const file = bodyPath(url.searchParams.get('file'));
       const line = Number(url.searchParams.get('line'));
+      const viaHost = await queryHostSynctex(options, project, '/synctex/forward', {
+        project: project.name, pdfPath: project.lastPdf, pdfRelPath: project.relative(project.lastPdf), mainFile: project.settings.mainFile,
+        file, line, offset: 1,
+      });
+      if (viaHost) {
+        return json(response, 200, viaHost.page ? {
+          page: viaHost.page, x: viaHost.x, y: viaHost.y,
+          ...(viaHost.rect ? { rect: viaHost.rect } : {}),
+        } : { page: null, ...(viaHost.reason ? { reason: viaHost.reason } : {}) });
+      }
       const out = await synctex(project.dir, ['view', '-i', `${line}:0:${join(project.dir, file)}`, '-o', project.lastPdf]);
       const page = Number(/^Page:(\d+)/m.exec(out)?.[1] ?? 0);
       const y = Number(/^y:([\d.]+)/m.exec(out)?.[1] ?? 0);
@@ -1047,6 +1112,67 @@ export async function startServer(options: ServerOptions) {
 
     if (path === '/api/comments' && method === 'GET') {
       return json(response, 200, { threads: sortThreads(allThreads(project.doc)) });
+    }
+
+    if (path === '/api/prompt-presets') {
+      if (method === 'GET') {
+        return json(response, 200, { presets: allPromptPresets(project.doc) });
+      }
+      if (method === 'POST') {
+        const body = await readJson<{ op: string; id?: string; name?: string; template?: string }>(request);
+        try {
+          if (body.op === 'create') {
+            const id = project.createPromptPreset(String(body.name ?? ''), String(body.template ?? ''), who, identity.login);
+            return json(response, 200, { id });
+          }
+          const id = String(body.id ?? '');
+          const old = project.commentPrompts.get(id);
+          if (!old) throw new HttpError(400, 'no such preset');
+          if (old.login !== identity.login && role !== 'owner') throw new HttpError(403, 'you can only change your own presets');
+          if (body.op === 'update') {
+            project.updatePromptPreset(id, {
+              ...(body.name !== undefined ? { name: String(body.name) } : {}),
+              ...(body.template !== undefined ? { template: String(body.template) } : {}),
+            }, who);
+            return json(response, 200, { ok: true });
+          }
+          if (body.op === 'delete') {
+            project.deletePromptPreset(id, who);
+            return json(response, 200, { ok: true });
+          }
+          throw new Error('unknown op');
+        } catch (err) {
+          if (err instanceof HttpError) throw err;
+          throw new HttpError(400, (err as Error).message);
+        }
+      }
+    }
+
+    if (path === '/api/comment-prompt' && method === 'POST') {
+      const body = await readJson<{ ids?: unknown; file?: string; all?: boolean; preset?: string; template?: string }>(request);
+      try {
+        const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
+        const selected = selectCommentThreads(allThreads(project.doc), {
+          ids,
+          ...(body.file ? { file: bodyPath(body.file) } : {}),
+          all: body.all === true,
+        });
+        if (!selected.length) throw new Error('no comments selected');
+        let template = typeof body.template === 'string' && body.template.trim() ? body.template : '';
+        if (!template && typeof body.preset === 'string' && body.preset.trim()) {
+          const ref = body.preset.trim();
+          const presets = allPromptPresets(project.doc);
+          const found = presets.find((p) => p.id === ref)
+            ?? presets.find((p) => p.name.toLowerCase() === ref.toLowerCase());
+          if (!found) throw new Error(`no such preset: ${ref}`);
+          template = found.template;
+        }
+        const prompt = renderCommentPrompt(template || DEFAULT_PROMPT_TEMPLATE, project.name, selected);
+        return json(response, 200, { prompt, ids: selected.map((t) => t.id), count: selected.length });
+      } catch (err) {
+        if (err instanceof HttpError) throw err;
+        throw new HttpError(400, (err as Error).message);
+      }
     }
 
     if (path === '/api/comments' && method === 'POST') {
@@ -1200,9 +1326,18 @@ export async function startServer(options: ServerOptions) {
 
     if (path === '/api/synctex/lines' && method === 'POST') {
       const body = await readJson<{ items: Array<{ file: string; line: number }> }>(request);
+      const items = (body.items ?? []).slice(0, 300).map((item) => ({ file: bodyPath(item.file), line: Number(item.line) }));
+      if (project.lastPdf) {
+        const viaHost = await queryHostSynctex(options, project, '/synctex/lines', {
+          project: project.name, pdfPath: project.lastPdf, pdfRelPath: project.relative(project.lastPdf), mainFile: project.settings.mainFile, items,
+        }, 30_000);
+        if (viaHost && Array.isArray(viaHost.results)) {
+          return json(response, 200, { results: viaHost.results });
+        }
+      }
       const results = [];
-      for (const item of (body.items ?? []).slice(0, 300)) {
-        results.push(project.lastPdf ? await pdfPosition(project, bodyPath(item.file), Number(item.line)) : null);
+      for (const item of items) {
+        results.push(project.lastPdf ? await pdfPosition(project, item.file, item.line) : null);
       }
       return json(response, 200, { results });
     }
