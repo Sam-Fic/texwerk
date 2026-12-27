@@ -141,3 +141,59 @@ test('externalCompile: host publishes PDF, browsers cannot trigger latexmk, poli
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('externalCompile: /api/compile also forwards compile requests to host bridge /compile-request (incl. non-primary projects)', async () => {
+  const { createServer } = await import('node:http');
+  const root = await mkdtemp(join(tmpdir(), 'texwerk-ext-hook-'));
+  for (const id of ['MainProj', 'SecondProj']) {
+    const dir = join(root, id);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'main.tex'), `hello ${id}\n`);
+  }
+  const hooks: { project?: string; id?: string; by?: string; clean?: boolean; auth?: string }[] = [];
+  const hookServer = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      if (req.url === '/compile-request') {
+        hooks.push({ ...JSON.parse(raw || '{}'), auth: req.headers.authorization });
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+  });
+  await new Promise<void>((resolve) => hookServer.listen(0, '127.0.0.1', resolve));
+  const hookAddr = hookServer.address();
+  const hookPort = typeof hookAddr === 'object' && hookAddr ? hookAddr.port : 0;
+  const token = 'hook-test-token-abcdef0123456789';
+  const port = 24000 + Math.floor(Math.random() * 20000);
+  const server = await startServer({
+    rootDir: root, clientDir: null, bridgeFile: null, port, host: '127.0.0.1', access: null,
+    externalCompile: true, controlToken: token, compilerLabel: 'NeoSetzer',
+    agentBridgeUrl: `http://127.0.0.1:${hookPort}`, agentBridgeToken: token,
+  });
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const r1 = await fetch(`${base}/api/compile?project=SecondProj&name=WebUser`, { method: 'POST' });
+    assert.equal(r1.status, 200);
+    const j1 = (await r1.json()) as { accepted: boolean; id: string };
+    assert.equal(j1.accepted, true);
+    assert.equal(hooks.length, 1);
+    assert.equal(hooks[0].project, 'SecondProj');
+    assert.equal(hooks[0].id, j1.id);
+    assert.equal(hooks[0].by, 'WebUser');
+    assert.equal(hooks[0].auth, `Bearer ${token}`);
+
+    await fetch(`${base}/api/host/policy?project=SecondProj`, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ webCompile: 'deny' }),
+    });
+    const r2 = await fetch(`${base}/api/compile?project=SecondProj&name=WebUser`, { method: 'POST' });
+    assert.equal(((await r2.json()) as { accepted: boolean }).accepted, false);
+    assert.equal(hooks.length, 1, 'denied policy must not call host bridge');
+  } finally {
+    await server.close();
+    await new Promise<void>((resolve) => hookServer.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
