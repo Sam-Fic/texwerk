@@ -140,6 +140,11 @@ must not be exposed to the open internet.
 - **Real-time co-editing.** Every text file is a [Yjs](https://yjs.dev) CRDT
   document; edits and carets reach other people within milliseconds. Undo is
   per person.
+- **Undo and redo you can tap.** The editor header carries Undo and Redo
+  buttons next to Authors / Spell / Vim, for phones that have no Ctrl+Z. They
+  follow the editor's own history — per person, so undoing never touches what
+  a collaborator typed — and grey out when there is nothing to undo. Tapping
+  them keeps the caret and the on-screen keyboard where they are.
 - **Agents and local editors.** **Agent…** prints a one-line
   `curl … && node texwerk-connect.mjs …` command (Node 22+, nothing to
   install). It mirrors the project into a folder, and any save there — by an
@@ -182,7 +187,9 @@ must not be exposed to the open internet.
 - **Full edit history.** Every version of every file is kept (coalesced into
   steps after 5 s of quiet or 1 minute of continuous editing). The History
   view groups changes by time and author, shows diffs, restores single files
-  or the whole project to any point.
+  or the whole project to any point. On a phone the timeline and the change
+  are two screens: tap a change to see its diff and the restore actions, and
+  use **‹ History** to go back to the timeline.
 - **Spelling and grammar as you type.** [Harper](https://writewithharper.com)
   runs in a web worker in the browser, so no text leaves it. Only prose is
   checked: commands, math, comments, citation keys and macro definitions are
@@ -249,7 +256,8 @@ must not be exposed to the open internet.
 - **Files.** Overleaf-style file tree: drag and drop files or whole folders
   from the desktop (onto the tree, a folder, or anywhere in the window), move
   files by dragging, rename, delete (restorable from history), set the main
-  document.
+  document. Long names are cut in the middle, so both the start of a name and
+  its extension stay readable; the full name is in the tooltip.
 - **Viewer.** The compiled PDF (PDF.js; keeps your place across recompiles,
   zoom, SyncTeX both ways: double-click the PDF to jump to the source;
   double-click the source — which still selects the word — or press
@@ -351,7 +359,10 @@ administrator until they share it or make it public. To check what is public,
 switch the projects browser from **Private** (the default) to **Public only**:
 it lists every project anyone on the server can open, from every folder. Without
 `--access`, people type a name, used for carets and the history, and everyone
-who can reach the server can open and edit every project. Either way there are
+who can reach the server can open and edit every project. In NeoSetzer's LAN
+sharing the host can mark a browser profile's device id as view-only; those
+roles live in `.texwerk/guest-roles.json` and are enforced by the server, but
+the device id is self-reported and is not authentication. Either way there are
 no passwords: this is for trusted networks. Never expose it with
 `tailscale funnel`.
 
@@ -399,6 +410,7 @@ node test/e2e-bridge.ts <origin> <project> <mirrorDir>          # with a server 
 node test/e2e-latex-editing.ts <origin> <projectsRoot>          # completion, Enter and vim in Chromium
 node test/e2e-links-and-sync.ts <origin>                        # comment links, double-click to PDF, lineno fix
 node test/e2e-pdf-text-search.ts <origin>                       # selecting PDF text, Ctrl+F in the PDF and the editor
+node test/e2e-undo-redo.ts                                         # undo/redo buttons, on a desktop and on a phone (starts its own server)
 MODE=all node test/stress-bridge.ts <origin> <project> <mirrorDir> 8
 ```
 

@@ -1,3 +1,17 @@
 node_modules
 dist
+.vite-temp/
+
+# 本地智能体、截图与导入的原始素材
+.box-agent/
+.remote-input/
+.screenshots/
+
+# 本地编辑/分享工具产物
 .trae-html-share-packages/
+
+# 日志与系统临时文件
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
