@@ -74,6 +74,10 @@ const devices = [
   { name: 'iPhone SE (375x667 touch)', width: 375, height: 667, isMobile: true, hasTouch: true },
   { name: 'Small phone window (360x640)', width: 360, height: 640, isMobile: false, hasTouch: false },
   { name: 'iPad portrait (820x1180 touch)', width: 820, height: 1180, isMobile: true, hasTouch: true },
+  // Medium widths where the toolbar and viewer tools used to clip off-screen.
+  { name: 'Desktop breakpoint edge (901x800)', width: 901, height: 800, isMobile: false, hasTouch: false },
+  { name: 'Compact laptop (1024x768)', width: 1024, height: 768, isMobile: false, hasTouch: false },
+  { name: 'Desktop (1440x900)', width: 1440, height: 900, isMobile: false, hasTouch: false },
 ];
 
 try {
@@ -199,8 +203,64 @@ try {
       await checkShell('after restore');
     }
 
+    // 6. Editor header, viewer tools and toolbar never clip off-screen at this width.
+    await page.goto(`${origin}/${q}&file=main.tex`);
+    await page.waitForSelector('.cm-content');
+    const clipped = await page.evaluate(() => {
+      const vw = innerWidth;
+      const bad: string[] = [];
+      for (const barSel of ['.toolbar', '.editor-pane .pane-head', '.viewer-tabs']) {
+        const bar = document.querySelector(barSel);
+        if (!bar || !bar.getClientRects().length || getComputedStyle(bar).visibility === 'hidden') continue;
+        for (const el of bar.querySelectorAll<HTMLElement>('button, select, .tab')) {
+          if (!el.getClientRects().length) continue;
+          const r = el.getBoundingClientRect();
+          if (r.left < -1 || r.right > vw + 1) bad.push(`${barSel} -> ${el.textContent.trim() || el.getAttribute('aria-label')} (${Math.round(r.left)}..${Math.round(r.right)} > ${vw})`);
+        }
+      }
+      return bad;
+    });
+    assert.deepEqual(clipped, [], `${dev.name}: controls clipped off-screen: ${JSON.stringify(clipped)}`);
+    await assertNoDocOverflow('no clipping');
+
+    // 7. Menu keyboard navigation and focus restoration.
+    if (dev.width <= 1200) {
+      await page.focus(dev.width <= 900 ? '.mobile-more' : '.mobile-more');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.menu');
+      await page.keyboard.press('ArrowDown');
+      const focused = await page.evaluate(() => document.activeElement?.closest('.menu')?.querySelector('button:focus')?.textContent);
+      assert.ok(focused, `${dev.name}: ArrowDown did not move focus into the menu`);
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('.menu').count(), 0, `${dev.name}: Escape did not close the menu`);
+      const restored = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+      assert.equal(restored, 'More actions', `${dev.name}: focus should return to the More actions trigger`);
+    }
+
     assert.deepEqual(pageErrors, [], `${dev.name} uncaught page errors`);
     console.log(`PASS ${dev.name}`);
+    await ctx.close();
+  }
+
+  // 8. Project picker: header and data columns align pixel-for-pixel on desktop/tablet.
+  for (const width of [820, 1024, 1280]) {
+    const ctx = await browser.newContext({ viewport: { width, height: 800 } });
+    const page = await ctx.newPage();
+    await page.addInitScript(() => localStorage.setItem('texwerk-name', 'Mobile E2E'));
+    await page.goto(`${origin}/`);
+    await page.waitForSelector('button.picker-row');
+    const align = await page.evaluate(() => {
+      const head = document.querySelector('.picker-columns .picker-row')!;
+      const data = document.querySelector('button.picker-row')!;
+      const xs = (row: Element) => [...row.children]
+        .filter((el) => getComputedStyle(el).display !== 'none')
+        .map((el) => Math.round(el.getBoundingClientRect().left));
+      const ha = document.querySelector('.picker-columns .picker-actions')!.getBoundingClientRect();
+      const da = data.parentElement!.querySelector('.picker-actions')!.getBoundingClientRect();
+      return { headXs: xs(head), dataXs: xs(data), headSlotX: Math.round(ha.x), dataSlotX: Math.round(da.x) };
+    });
+    assert.deepEqual(align.headXs, align.dataXs, `picker ${width}px: header columns do not align with rows: ${JSON.stringify(align)}`);
+    assert.equal(align.headSlotX, align.dataSlotX, `picker ${width}px: action slot is misaligned with header`);
     await ctx.close();
   }
 } catch (err) {

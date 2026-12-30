@@ -19,9 +19,11 @@ import { vim, Vim, CodeMirror as VimCM } from '@replit/codemirror-vim';
 import type { Awareness } from 'y-protocols/awareness';
 import { extensionOf } from '@shared/files.ts';
 import { icon } from './icons.ts';
+import { h } from './ui.ts';
 import { latexSupport, type LatexProject } from './latex.ts';
 import { spellcheck } from './spellcheck.ts';
 import { isProseFile } from '@shared/prose.ts';
+import { getPrefs, onPrefsChange, type UserPrefs } from './prefs.ts';
 
 /**
  * A CodeMirror view bound to one Y.Text. Remote carets and selections come
@@ -43,6 +45,28 @@ const tokyo = HighlightStyle.define([
   { tag: [t.operator], color: '#89ddff' },
   { tag: [t.invalid], color: '#f7768e' },
 ]);
+
+// Light theme syntax palette (Tokyo Night Day hues, high contrast on #f5f7fb).
+export const tokyoLight = HighlightStyle.define([
+  { tag: [t.keyword, t.tagName], color: '#2b5fd9' },
+  { tag: [t.atom, t.bool, t.special(t.variableName), t.number], color: '#b4450a' },
+  { tag: [t.string, t.special(t.string)], color: '#2e7d32' },
+  { tag: [t.comment, t.lineComment, t.blockComment], color: '#7b85a3', fontStyle: 'italic' },
+  { tag: [t.bracket, t.brace, t.squareBracket, t.paren], color: '#7a3ea8' },
+  { tag: [t.variableName, t.typeName], color: '#00708a' },
+  { tag: [t.definition(t.variableName), t.function(t.variableName)], color: '#00708a' },
+  { tag: [t.heading], color: '#94650d', fontWeight: 'bold' },
+  { tag: [t.meta, t.processingInstruction], color: '#94650d' },
+  { tag: [t.operator], color: '#1f6feb' },
+  { tag: [t.invalid], color: '#cf2f4f' },
+]);
+
+function codeThemeExtensions(theme: 'dark' | 'light'): Extension[] {
+  return [
+    syntaxHighlighting(theme === 'light' ? tokyoLight : tokyo),
+    EditorView.theme({}, { dark: theme !== 'light' }),
+  ];
+}
 
 // Flash a line after a jump (from the log, SyncTeX, or following someone).
 const flashEffect = StateEffect.define<number>();
@@ -93,7 +117,8 @@ class CommentMarker extends GutterMarker {
     el.dataset.threads = this.ids.join(' ');
     el.style.setProperty('--c', this.color);
     el.title = this.ids.length > 1 ? `${this.ids.length} comment threads` : `Comment${this.count > 1 ? ` · ${this.count} messages` : ''}`;
-    if (this.ids.length > 1) el.textContent = String(this.ids.length);
+    el.append(icon('chat-1-fill', 12));
+    if (this.ids.length > 1) el.append(h('span', { class: 'marker-count' }, String(this.ids.length)));
     return el;
   }
 }
@@ -141,34 +166,76 @@ function build(marks: CommentMark[], state: State) {
 }
 
 /** The little Comment / AI Annotation buttons beside a non-empty selection. */
-function commentTooltip(onComment: () => void, onAiAnnotate?: () => void) {
+const tipRefreshEffect = StateEffect.define<null>();
+
+interface SelectionTipGate {
+  /** While true (finger down on text/handles, or selection still settling) the tip stays hidden. */
+  isSuppressed(): boolean;
+  /** Called from a tooltip update so the gate can notice a selection change while settling. */
+  onShownUpdate(): void;
+}
+
+function commentTooltip(onComment: () => void, onAiAnnotate?: () => void, gate?: SelectionTipGate) {
   return StateField.define<readonly Tooltip[]>({
     create: () => [],
-    update(_value, tr) {
+    update(value, tr) {
       const sel = tr.state.selection.main;
-      if (sel.empty) return [];
+      const selectionChanged = !tr.startState.selection.eq(tr.state.selection);
+      if (sel.empty || gate?.isSuppressed()) return [];
+      // While the selection is actively changing (e.g. native handle drag), do
+      // not rebuild or reposition the tooltip on every intermediate range.
+      if (!selectionChanged && !tr.effects.some((e) => e.is(tipRefreshEffect)) && value.length) return value;
+      gate?.onShownUpdate();
       return [{
-        pos: sel.head,
-        above: sel.head < sel.anchor,
+        // Anchor to a fixed end (start of the range) rather than `head`, which
+        // is the moving handle on touch devices. getCoords below clamps this
+        // anchor into the visible scrollport when lines scroll horizontally
+        // (soft wrap is off, so sel.from may sit far left of the viewport).
+        pos: sel.from,
+        above: true,
         strictSide: false,
         arrow: false,
-        create: () => {
+        clip: false,
+        create: (view) => {
           const dom = document.createElement('div');
           dom.className = 'cm-comment-tip cm-tip-group';
           const b = document.createElement('button');
+          b.type = 'button';
           b.append(icon('chat-1-line', 12), 'Comment');
           b.title = 'Comment on the selected text (Ctrl+Alt+M)';
           b.addEventListener('mousedown', (e) => { e.preventDefault(); onComment(); });
           dom.append(b);
           if (onAiAnnotate) {
             const ai = document.createElement('button');
+            ai.type = 'button';
             ai.className = 'cm-ai-tip-btn';
             ai.append(icon('sparkling-line', 12), 'AI');
             ai.title = 'Add a NeoSetzer AI annotation on the selected text (Ctrl+Alt+A)';
             ai.addEventListener('mousedown', (e) => { e.preventDefault(); onAiAnnotate(); });
             dom.append(ai);
           }
-          return { dom };
+          const getCoords = () => {
+            const s = view.state.selection.main;
+            const sc = view.scrollDOM.getBoundingClientRect();
+            const visL = sc.left + 8, visR = Math.max(sc.left + 8, sc.right - 8);
+            const candidates = [s.from, s.head, (s.from + s.to) >> 1];
+            let anchor: { left: number; right: number; top: number; bottom: number } | null = null;
+            for (const p of candidates) {
+              const c = view.coordsAtPos(p);
+              if (c && c.bottom > sc.top && c.top < sc.bottom) {
+                if (c.right >= visL && c.left <= visR) { anchor = c; break; }
+                if (!anchor) anchor = c;
+              }
+            }
+            if (!anchor) anchor = view.coordsAtPos(s.head) ?? view.coordsAtPos(s.from);
+            if (!anchor) {
+              const base = view.contentDOM.getBoundingClientRect();
+              anchor = { left: base.left, right: base.left, top: base.top + 40, bottom: base.top + 60 };
+            }
+            const x = Math.max(visL, Math.min(anchor.left, visR));
+            return { left: x, right: x, top: anchor.top, bottom: anchor.bottom };
+          };
+          return { dom, getCoords };
         },
       }];
     },
@@ -322,6 +389,8 @@ export interface CodeEditorOptions {
   restore?: { anchor: number; scrollTop: number };
   /** Remember the caret and scroll position for the next visit. */
   onViewState?: (anchor: number, scrollTop: number) => void;
+  /** Called whenever the undo/redo stacks change, so buttons can follow. */
+  onHistory?: (state: { canUndo: boolean; canRedo: boolean }) => void;
 }
 
 /** Wrap each selection in `cmd{…}`, or insert `cmd{}` with the caret inside. */
@@ -341,15 +410,23 @@ function wrapWith(cmd: string) {
 export class CodeEditor {
   readonly view: EditorView;
   readonly path: string;
-  private readonly undo: Y.UndoManager;
+  private readonly undoManager: Y.UndoManager;
   private readonly vimMode = new Compartment();
   private readonly spellMode = new Compartment();
+  private readonly wrapMode = new Compartment();
+  private readonly themeMode = new Compartment();
+  private prefsCleanup: () => void = () => {};
   private readonly prose: boolean;
   private readonly flushState: () => void;
+  private readonly onHistory?: (state: { canUndo: boolean; canRedo: boolean }) => void;
+  private readonly historyListener: () => void;
+  private tipSuppressed = false;
+  private tipSettleTimer = 0;
+  private readonly tipGateCleanup: () => void = () => {};
 
   constructor(parent: HTMLElement, opts: CodeEditorOptions) {
     this.path = opts.path;
-    this.undo = new Y.UndoManager(opts.ytext);
+    this.undoManager = new Y.UndoManager(opts.ytext);
     this.prose = isProseFile(opts.path);
     const ext = extensionOf(opts.path);
     const language: Extension[] = ['tex', 'sty', 'cls', 'ltx', 'bib', 'bbx', 'cbx', 'dtx', 'tikz'].includes(ext)
@@ -390,8 +467,10 @@ export class CodeEditor {
         highlightActiveLine(),
         highlightActiveLineGutter(),
         highlightSelectionMatches(),
-        syntaxHighlighting(tokyo),
-        EditorView.lineWrapping,
+        this.themeMode.of(codeThemeExtensions(getPrefs().theme)),
+        // Default off: long formulas scroll horizontally inside .cm-scroller.
+        // User can enable soft wrap in Settings; toggled live via Compartment.
+        this.wrapMode.of(getPrefs().wordWrap ? EditorView.lineWrapping : []),
         // Read-only refuses edits but keeps the caret and keyboard selection,
         // so viewers can still select text to comment on.
         EditorState.readOnly.of(Boolean(opts.readOnly)),
@@ -399,20 +478,16 @@ export class CodeEditor {
         authorsField,
         commentsField,
         aiField,
-        commentTooltip(() => this.startComment(), opts.onAiAnnotate ? () => this.startAiAnnotate() : undefined),
+        commentTooltip(
+          () => this.startComment(),
+          opts.onAiAnnotate ? () => this.startAiAnnotate() : undefined,
+          { isSuppressed: () => this.tipSuppressed, onShownUpdate: () => {} },
+        ),
         EditorView.domEventHandlers({
-          click: (e) => {
-            const aiRange = (e.target as HTMLElement).closest('.cm-ai-range') as HTMLElement | null;
-            if (aiRange && this.view.state.selection.main.empty) {
-              opts.onOpenAiAnnotation?.(aiRange.dataset.aiId!, aiRange.getBoundingClientRect());
-              return false;
-            }
-            const range = (e.target as HTMLElement).closest('.cm-comment-range') as HTMLElement | null;
-            if (range && this.view.state.selection.main.empty) {
-              opts.onOpenThread?.([range.dataset.thread!], range.getBoundingClientRect());
-            }
-            return false;
-          },
+          // Comment and AI highlights stay ordinary editable text: a click
+          // only places the caret. Threads open from the gutter markers (or
+          // the comments list / PDF pins), so editing commented text is never
+          // interrupted by a popover stealing focus.
           // Double-click still selects the word, and also shows it in the PDF.
           dblclick: (e, view) => {
             const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
@@ -435,7 +510,7 @@ export class CodeEditor {
           ...foldKeymap,
           indentWithTab,
         ]),
-        yCollab(opts.ytext, opts.awareness, { undoManager: this.undo }),
+        yCollab(opts.ytext, opts.awareness, { undoManager: this.undoManager }),
         EditorView.updateListener.of((update) => {
           if (update.selectionSet || update.docChanged) {
             const head = update.state.selection.main.head;
@@ -444,10 +519,62 @@ export class CodeEditor {
             if (update.selectionSet) scheduleSave();
           }
         }),
-        EditorView.theme({}, { dark: true }),
       ],
     });
     this.view = new EditorView({ state, parent });
+    this.prefsCleanup = onPrefsChange((p) => this.applyPrefs(p));
+    // Hide the Comment/AI tooltip while a finger (or mouse) is dragging native
+    // selection handles, and only bring it back once the selection settles.
+    // Otherwise the tooltip follows the handle under the finger and interrupts
+    // the drag on Android/touch devices.
+    const hideTip = () => {
+      this.tipSuppressed = true;
+      window.clearTimeout(this.tipSettleTimer);
+      // Force tooltip field to drop its current tooltip immediately.
+      if (this.view.state.selection.main) this.view.dispatch({ effects: tipRefreshEffect.of(null) });
+    };
+    const scheduleTipShow = () => {
+      window.clearTimeout(this.tipSettleTimer);
+      this.tipSettleTimer = window.setTimeout(() => {
+        this.tipSuppressed = false;
+        if (this.view.state.selection.main.empty) return;
+        this.view.dispatch({ effects: tipRefreshEffect.of(null) });
+      }, 450);
+    };
+    const onDocPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      if ((e.target as HTMLElement | null)?.closest?.('.cm-comment-tip')) return;
+      hideTip();
+    };
+    const onPointerRelease = () => {
+      if (this.tipSuppressed) scheduleTipShow();
+    };
+    const onSelectionChange = () => {
+      // Trailing native selection updates right after releasing a handle.
+      if (this.tipSuppressed && this.tipSettleTimer) scheduleTipShow();
+    };
+    document.addEventListener('pointerdown', onDocPointerDown, true);
+    window.addEventListener('pointerup', onPointerRelease, true);
+    window.addEventListener('pointercancel', onPointerRelease, true);
+    window.addEventListener('blur', onPointerRelease);
+    document.addEventListener('selectionchange', onSelectionChange);
+    this.tipGateCleanup = () => {
+      window.clearTimeout(this.tipSettleTimer);
+      document.removeEventListener('pointerdown', onDocPointerDown, true);
+      window.removeEventListener('pointerup', onPointerRelease, true);
+      window.removeEventListener('pointercancel', onPointerRelease, true);
+      window.removeEventListener('blur', onPointerRelease);
+      document.removeEventListener('selectionchange', onSelectionChange);
+    };
+    // The undo stack is the truth for the buttons: it grows when this person
+    // types, shrinks when they undo, and the redo stack follows.
+    this.onHistory = opts.onHistory;
+    this.historyListener = () => this.onHistory?.({ canUndo: this.undoManager.canUndo(), canRedo: this.undoManager.canRedo() });
+    this.undoManager.on('stack-item-added', this.historyListener);
+    this.undoManager.on('stack-item-popped', this.historyListener);
+    this.undoManager.on('stack-item-updated', this.historyListener);
+    this.undoManager.on('stack-cleared', this.historyListener);
+    this.historyListener();
     if (opts.restore) {
       const anchor = Math.max(0, Math.min(opts.restore.anchor, this.view.state.doc.length));
       const top = Math.max(0, opts.restore.scrollTop);
@@ -506,6 +633,15 @@ export class CodeEditor {
     this.view.dispatch({ effects: this.spellMode.reconfigure(on && this.prose ? spellcheck() : []) });
   }
 
+  private applyPrefs(p: UserPrefs): void {
+    this.view.dispatch({
+      effects: [
+        this.wrapMode.reconfigure(p.wordWrap ? EditorView.lineWrapping : []),
+        this.themeMode.reconfigure(codeThemeExtensions(p.theme)),
+      ],
+    });
+  }
+
   /** Colour the text by author; null turns the view off. */
   setAuthors(marks: AuthorMark[] | null): void {
     this.view.dispatch({ effects: setAuthorsEffect.of(marks) });
@@ -521,6 +657,27 @@ export class CodeEditor {
 
   currentLine(): number {
     return this.view.state.doc.lineAt(this.view.state.selection.main.head).number;
+  }
+
+  /**
+   * Undo the last change this person made. The history is per person, so a
+   * collaborator's edits are never undone (same as Ctrl+Z).
+   */
+  undo(): boolean {
+    if (!this.undoManager.canUndo()) return false;
+    const focused = this.view.hasFocus;
+    yUndo(this.view);
+    if (focused) this.view.focus();
+    return true;
+  }
+
+  /** Redo what was just undone (Ctrl+Y / Ctrl+Shift+Z). */
+  redo(): boolean {
+    if (!this.undoManager.canRedo()) return false;
+    const focused = this.view.hasFocus;
+    yRedo(this.view);
+    if (focused) this.view.focus();
+    return true;
   }
 
   /** The file's search bar (what Ctrl+F opens inside the editor). */
@@ -574,7 +731,13 @@ export class CodeEditor {
 
   destroy(): void {
     this.flushState();
+    this.prefsCleanup();
+    this.tipGateCleanup();
     this.view.destroy();
-    this.undo.destroy();
+    this.undoManager.off('stack-item-added', this.historyListener);
+    this.undoManager.off('stack-item-popped', this.historyListener);
+    this.undoManager.off('stack-item-updated', this.historyListener);
+    this.undoManager.off('stack-cleared', this.historyListener);
+    this.undoManager.destroy();
   }
 }

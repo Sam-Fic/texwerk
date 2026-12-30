@@ -1,6 +1,20 @@
 import { api, consumeUrlName, h, storedName, storeName } from './ui.ts';
 import { showPicker, type Me } from './picker.ts';
 import { renderEditor } from './editor.ts';
+import { installPressFeedback } from './press.ts';
+import { initPrefs } from './prefs.ts';
+import { initI18n } from './i18n.ts';
+import { openSettingsDialog } from './settings.ts';
+
+initPrefs();
+initI18n();
+// Ctrl+, / Cmd+, opens Settings from anywhere (picker or editor).
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === ',') {
+    e.preventDefault();
+    openSettingsDialog();
+  }
+});
 
 /**
  * Keep the app shell sized to the *visible* viewport, not the layout viewport:
@@ -15,6 +29,9 @@ function syncViewportHeight(): void {
 syncViewportHeight();
 window.visualViewport?.addEventListener('resize', syncViewportHeight);
 window.addEventListener('resize', syncViewportHeight);
+
+// Touch presses are drawn by the app instead of the browser's blue square.
+installPressFeedback();
 
 /**
  * One page, two views: without ?project= the project picker, with it the

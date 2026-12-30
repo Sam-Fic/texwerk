@@ -1,10 +1,12 @@
-import { EditorState } from '@codemirror/state';
+import { Compartment, EditorState } from '@codemirror/state';
 import { EditorView, lineNumbers } from '@codemirror/view';
 import { unifiedMergeView } from '@codemirror/merge';
+import { getPrefs, onPrefsChange } from './prefs.ts';
 import { colorFor } from '@shared/files.ts';
 import type { GitLabel, HistoryEntry } from '@shared/protocol.ts';
 import { api, confirmDialog, formatTime, h, toast, withName } from './ui.ts';
 import { icon } from './icons.ts';
+import { fitMiddleAll, unwatchMiddle } from './truncate.ts';
 
 /**
  * The history view: every change to the project, grouped into bursts of
@@ -16,6 +18,12 @@ import { icon } from './icons.ts';
  */
 
 const GROUP_GAP_MS = 10 * 60_000;
+
+/** "today 04:53", or "today 04:53 – 05:09" when a burst of work spans minutes. */
+function whenText(first: number, last: number): string {
+  if (first === last || formatTime(first) === formatTime(last)) return formatTime(last);
+  return `${formatTime(first)} – ${formatTime(last).replace(/^today /, '')}`;
+}
 
 interface Group {
   kind: 'group';
@@ -47,13 +55,18 @@ export class HistoryView {
   private items: Item[] = [];
   private selected: Item | null = null;
   private selectedFile: string | null = null;
+  /** On a phone the timeline and the change are two screens; on a wide screen both show. */
+  private detail = false;
   private diffView: EditorView | null = null;
+  private diffPrefsCleanup: (() => void) | null = null;
   private readonly blobCache = new Map<string, Promise<string>>();
   private readonly opts: HistoryOptions;
 
   constructor(opts: HistoryOptions) {
     this.opts = opts;
     this.root.append(this.list, this.main);
+    // The web font changes how wide a name is: fit the chips again when it lands.
+    document.fonts?.ready.then(() => this.fitChips()).catch(() => { /* no web fonts */ });
   }
 
   async refresh(): Promise<void> {
@@ -109,18 +122,22 @@ export class HistoryView {
         const row = h('div', { class: `history-label${this.selected === item ? ' selected' : ''}`, title: item.label.message },
           h('span', { class: 'tag' }, 'label'),
           h('span', { class: 'msg' }, item.label.message),
-          h('span', { class: 'meta' }, `${item.label.author} · ${formatTime(item.label.ts)}`));
-        row.addEventListener('click', () => { this.selected = item; this.renderList(); void this.renderMain(); });
+          h('span', { class: 'meta' }, `${item.label.author} · ${formatTime(item.label.ts)}`),
+          h('span', { class: 'row-go' }, icon('arrow-right-s-line')));
+        row.addEventListener('click', () => this.select(item));
         rows.push(row);
       } else {
         const who = h('div', { class: 'who' });
         for (const a of item.authors) who.append(h('span', { style: `--c:${colorFor(a.replace(/ \(.*\)$/, '').replace(/ · agent$/, ''))}` }, a));
         const row = h('div', { class: `history-item${this.selected === item ? ' selected' : ''}` },
-          h('div', { class: 'when' }, item.first.ts === item.last.ts || formatTime(item.first.ts) === formatTime(item.last.ts)
-            ? formatTime(item.last.ts) : `${formatTime(item.first.ts)} – ${formatTime(item.last.ts).replace(/^today /, '')}`),
-          who,
-          h('div', { class: 'files' }, `${item.files.length} file${item.files.length === 1 ? '' : 's'}: ${item.files.join(', ')}`));
-        row.addEventListener('click', () => { this.selected = item; this.selectedFile = null; this.renderList(); void this.renderMain(); });
+          h('div', { class: 'history-item-main' },
+            h('div', { class: 'history-row-top' },
+              h('span', { class: 'when' }, whenText(item.first.ts, item.last.ts)),
+              h('span', { class: 'count' }, `${item.files.length} file${item.files.length === 1 ? '' : 's'}`)),
+            who,
+            h('div', { class: 'files', title: item.files.join('\n') }, item.files.join(' · '))),
+          h('span', { class: 'row-go' }, icon('arrow-right-s-line')));
+        row.addEventListener('click', () => this.select(item));
         rows.push(row);
       }
     }
@@ -131,6 +148,44 @@ export class HistoryView {
         h('button', { class: 'ghost icon', title: 'Label a version', onclick: () => this.opts.onLabel() }, icon('add-line'), 'label'),
         h('button', { class: 'ghost icon icon-only', title: 'Close history', 'aria-label': 'Close history', onclick: () => this.opts.onClose() }, icon('close-line'))),
       ...rows);
+    // A long list of file names is cut in the middle, so the last one stays readable.
+    fitMiddleAll(this.list, '.history-item .files');
+    this.root.classList.toggle('detail', this.detail);
+  }
+
+  /** Pick a change. On a phone this also opens the change's detail screen. */
+  private select(item: Item): void {
+    this.selected = item;
+    if (item.kind === 'group') this.selectedFile = null;
+    this.detail = true;
+    this.renderList();
+    void this.renderMain();
+  }
+
+  /** The header of the change-detail screen (phones only): back, title, subtitle. */
+  private detailHead(title: string, subtitle: string): HTMLElement {
+    const back = h('button', { class: 'history-back', title: 'Back to the history list', 'aria-label': 'Back to the history list', onclick: () => this.backToList() },
+      icon('arrow-left-s-line'), h('span', {}, 'History'));
+    return h('div', { class: 'history-detail-head' },
+      back,
+      h('div', { class: 'history-detail-titles' },
+        h('div', { class: 'history-detail-title', title }, title),
+        h('div', { class: 'history-detail-sub' }, subtitle)));
+  }
+
+  /** Back to the timeline; the change stays selected, so re-entering is instant. */
+  private backToList(): void {
+    this.detail = false;
+    this.renderList();
+  }
+
+  /**
+   * On a phone a file name may take two lines in its chip. A name that needs
+   * more is cut in the middle, so the beginning and the end of the name both
+   * stay readable: "附录_公式推导…参数表.tex".
+   */
+  private fitChips(): void {
+    fitMiddleAll(this.main, '.history-files .fname', 2);
   }
 
   private blob(hash: string): Promise<string> {
@@ -153,11 +208,13 @@ export class HistoryView {
   }
 
   private async renderMain(): Promise<void> {
+    this.diffPrefsCleanup?.();
+    this.diffPrefsCleanup = null;
     this.diffView?.destroy();
     this.diffView = null;
     const item = this.selected;
     if (!item) {
-      this.main.replaceChildren(h('div', { class: 'viewer-empty' }, 'Pick a change on the left.'));
+      this.main.replaceChildren(h('div', { class: 'viewer-empty' }, 'Pick a change to see what it did.'));
       return;
     }
     if (item.kind === 'label') {
@@ -173,6 +230,7 @@ export class HistoryView {
         } catch (err) { toast((err as Error).message, 'bad'); }
       });
       this.main.replaceChildren(
+        this.detailHead(l.message, `${l.author} · ${formatTime(l.ts)}`),
         h('div', { class: 'history-actions' },
           h('span', { class: 'info' }, `Label "${l.message}" by ${l.author}, ${formatTime(l.ts)} · commit ${l.commit.slice(0, 8)}`),
           h('span', { class: 'spacer' }), revert),
@@ -195,7 +253,15 @@ export class HistoryView {
       const prior = this.entryBefore(f, g.first.id);
       const added = !prior || prior.op === 'delete';
       const op = last.op === 'delete' ? (added ? 'add+delete' : 'delete') : added ? 'add' : 'edit';
-      const b = h('button', { class: f === file ? 'on' : '' }, h('span', { class: `op ${op.replace('+', '-')}` }, op), f);
+      // The name first, the folder after it: a long path then loses its tail, not its name.
+      const slash = f.lastIndexOf('/');
+      const name = slash >= 0 ? f.slice(slash + 1) : f;
+      const dir = slash >= 0 ? f.slice(0, slash + 1) : '';
+      const nameEl = h('span', { class: 'fname', title: f }, name);
+      const b = h('button', { class: f === file ? 'on' : '', title: f },
+        h('span', { class: `op ${op.replace('+', '-')}` }, op),
+        nameEl,
+        dir ? h('span', { class: 'fdir' }, dir) : null);
       b.addEventListener('click', () => { this.selectedFile = f; void this.renderMain(); });
       chips.append(b);
     }
@@ -219,11 +285,13 @@ export class HistoryView {
     });
     const diffHost = h('div', { class: 'history-diff' });
     this.main.replaceChildren(
+      this.detailHead(whenText(g.first.ts, g.last.ts), `${g.authors.join(', ')} · ${file}`),
       chips,
       h('div', { class: 'history-actions' },
-        h('span', { class: 'info' }, `${g.authors.join(', ')} · ${formatTime(g.last.ts)}`),
+        h('span', { class: 'info' }, `${file} · ${formatTime(g.last.ts)}`),
         h('span', { class: 'spacer' }), restoreFile, restoreAll),
       diffHost);
+    this.fitChips();
     if (lastInGroup.binary || before?.binary) {
       diffHost.append(h('div', { class: 'viewer-empty' }, `${file} is a binary file — ${lastInGroup.op === 'delete' ? 'deleted' : 'changed'} in this step.`));
       return;
@@ -233,6 +301,9 @@ export class HistoryView {
       lastInGroup.op !== 'delete' && lastInGroup.hash ? this.blob(lastInGroup.hash) : Promise.resolve(''),
     ]);
     if (this.selected !== g || this.selectedFile !== file) return;
+    const wrapComp = new Compartment();
+    const themeComp = new Compartment();
+    const p0 = getPrefs();
     this.diffView = new EditorView({
       parent: diffHost,
       state: EditorState.create({
@@ -241,15 +312,27 @@ export class HistoryView {
           lineNumbers(),
           EditorView.editable.of(false),
           EditorState.readOnly.of(true),
-          EditorView.lineWrapping,
           unifiedMergeView({ original: oldText, mergeControls: false, highlightChanges: true, gutter: true, collapseUnchanged: { margin: 3, minSize: 6 } }),
-          EditorView.theme({}, { dark: true }),
+          themeComp.of(EditorView.theme({}, { dark: p0.theme !== 'light' })),
+          wrapComp.of(p0.wordWrap ? EditorView.lineWrapping : []),
         ],
       }),
+    });
+    this.diffPrefsCleanup = onPrefsChange((p) => {
+      this.diffView?.dispatch({
+        effects: [
+          themeComp.reconfigure(EditorView.theme({}, { dark: p.theme !== 'light' })),
+          wrapComp.reconfigure(p.wordWrap ? EditorView.lineWrapping : []),
+        ],
+      });
     });
   }
 
   destroy(): void {
+    this.diffPrefsCleanup?.();
+    this.diffPrefsCleanup = null;
     this.diffView?.destroy();
+    unwatchMiddle(this.main);
+    unwatchMiddle(this.list);
   }
 }
