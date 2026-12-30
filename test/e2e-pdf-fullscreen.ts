@@ -132,7 +132,9 @@ try {
   await page.waitForFunction(() => document.querySelector('.viewer-pane')!.classList.contains('pdf-fullscreen'));
   await page.click('.viewer-tabs .tab:has-text("Log")');
   await page.waitForFunction(() => !document.querySelector('.viewer-pane')!.classList.contains('pdf-fullscreen'));
-  assert.equal(await page.evaluate(() => document.fullscreenElement), null);
+  // Native exitFullscreen() resolves asynchronously after the CSS class is removed
+  // (same pattern as step 2 above), so wait for it before asserting.
+  await page.waitForFunction(() => document.fullscreenElement === null);
   await page.click('.viewer-tabs .tab:has-text("PDF")');
   await page.waitForSelector('.viewer-pane .pdf-fullscreen-btn');
 

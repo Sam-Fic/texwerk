@@ -8,6 +8,7 @@ import { extensionOf, IMAGE_EXTENSIONS } from '@shared/files.ts';
 import { formatMegabytes, type CompileIssue, type CompileSummary } from '@shared/protocol.ts';
 import { h, withName } from './ui.ts';
 import { icon } from './icons.ts';
+import { fitMiddleAll } from './truncate.ts';
 import { applyDelta, PDF_DELTA_TYPE, PDF_HASH_HEADER } from '@shared/pdfDelta.ts';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -530,14 +531,13 @@ class PdfView {
       const bubble = h('button', {
         class: isAi ? 'pdf-pin pdf-ai-pin' : 'pdf-pin', title: pin.title, 'data-thread': pin.id,
         style: `right:${5 + n * (isAi ? 24 : 17)}px;top:${pin.y * s + Math.max(0, (pin.height * s - 12) / 2)}px;--c:${pin.color}`,
-      }, isAi ? (pin.label ?? '') : '');
-      for (const mark of marks) mark.addEventListener('click', (e) => open(e, mark));
+      }, isAi ? (pin.label ?? '') : h('span', { class: 'pin-bubble' }, icon('chat-1-fill', 12)));
+      // The highlight over the words is visual only (pointer-events: none in
+      // CSS): selecting or double-clicking the text underneath must still
+      // reach the PDF text layer. The margin bubble opens the thread.
       bubble.addEventListener('click', (e) => open(e, bubble));
-      for (const el of [...marks, bubble]) {
-        el.addEventListener('dblclick', (e) => e.stopPropagation());
-        el.addEventListener('mouseenter', () => { for (const m of marks) m.classList.add('hot'); bubble.classList.add('hot'); });
-        el.addEventListener('mouseleave', () => { for (const m of marks) m.classList.remove('hot'); bubble.classList.remove('hot'); });
-      }
+      bubble.addEventListener('mouseenter', () => { for (const m of marks) m.classList.add('hot'); bubble.classList.add('hot'); });
+      bubble.addEventListener('mouseleave', () => { for (const m of marks) m.classList.remove('hot'); bubble.classList.remove('hot'); });
       p.el.append(...marks, bubble);
     }
   }
@@ -1363,7 +1363,20 @@ export class Viewer {
     if (this.tab === 'log') {
       tools.append(h('button', { class: `ghost icon${this.showRaw ? ' on' : ''}`, onclick: () => { this.showRaw = !this.showRaw; this.render(); } }, 'raw log'));
     }
-    this.tabs.replaceChildren(...items, tools);
+    const tabsTrack = h('div', { class: 'tabs-track' }, ...items);
+    // On phone-sized layout (≤900px), a full PDF tool group (~260px) gets its
+    // own 44px second row so the Tab row stays one clean 44px row; on desktop
+    // (>900px) the bar is always a single 32px row aligned with neighbouring
+    // pane headers (tabs scroll horizontally if narrow).
+    const syncToolRow = () => this.tabs.classList.toggle('tools-on-row-2', window.innerWidth <= 900 && this.tab === 'pdf' && this.pdf.loaded);
+    syncToolRow();
+    if (!(this as unknown as { _toolRowBound?: boolean })._toolRowBound) {
+      (this as unknown as { _toolRowBound?: boolean })._toolRowBound = true;
+      window.addEventListener('resize', syncToolRow);
+    }
+    this.tabs.replaceChildren(tabsTrack, tools);
+    // A long file name is cut in the middle, so its end stays readable.
+    fitMiddleAll(tabsTrack, '.tab span.fname');
   }
 
   render(): void {

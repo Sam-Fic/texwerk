@@ -92,6 +92,20 @@ try {
     await api('POST', `/api/comments${q}`, { op: 'reopen', id });
   });
 
+  await check('clicking commented text places the caret; the gutter mark opens the thread', async () => {
+    await page.goto(`${origin}/${q}&file=main.tex`);
+    await page.waitForSelector('.cm-comment-range');
+    await page.locator('.cm-line', { hasText: 'commented sentence' }).getByText('focal', { exact: false }).first().click();
+    assert.equal(await page.locator('.comment-popover').count(), 0, 'clicking the highlight does not open the thread');
+    assert.ok(await page.evaluate(() => document.activeElement?.classList.contains('cm-content')), 'the editor keeps the caret');
+    await page.locator('.cm-comment-marker').first().click();
+    await page.waitForSelector('.comment-popover', { state: 'visible', timeout: 4000 });
+    assert.match(await page.locator('.comment-popover').innerText(), /Is this right\?/);
+    // Clicking back in the text closes the popover and puts the caret there.
+    await page.locator('.cm-content').click();
+    await page.waitForSelector('.comment-popover', { state: 'detached' });
+  });
+
   await check('double-clicking a word shows it in the PDF', async () => {
     await page.goto(`${origin}/${q}&file=main.tex`);
     await page.waitForSelector('.cm-content');

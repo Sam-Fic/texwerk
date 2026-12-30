@@ -3,6 +3,7 @@ import { chatArray, mentionsName, refLabel, type ChatMessage, type ChatRef } fro
 import { colorFor } from '@shared/files.ts';
 import { api, formatTime, h, toast } from './ui.ts';
 import { icon } from './icons.ts';
+import { t } from './i18n.ts';
 
 /**
  * The project chat in the browser (the Chat tab). Messages come from the
@@ -65,6 +66,8 @@ export class Chat {
     send.addEventListener('click', () => void this.send());
     this.input.addEventListener('keydown', (e) => this.onKey(e));
     this.input.addEventListener('input', () => { this.grow(); this.updateSuggest(); });
+    window.addEventListener('resize', () => { if (this.panel.isConnected) this.grow(); });
+    requestAnimationFrame(() => this.grow());
     this.input.addEventListener('blur', () => setTimeout(() => { this.suggest.hidden = true; }, 150));
     this.bell.addEventListener('click', () => void this.toggleNotify());
     this.renderBell();
@@ -145,6 +148,7 @@ export class Chat {
   shown(): void {
     this.renderList(true);
     this.markReadIfSeen();
+    this.grow();
     this.input.focus();
   }
 
@@ -209,19 +213,40 @@ export class Chat {
     const now = Date.now();
     const items: Node[] = [];
     if (!shown.length) {
-      items.push(h('div', { class: 'comments-empty' }, 'No messages yet. Write to everyone working on this project, or mention ', h('code', {}, '@agent'), ' to talk to your AI agent — its replies appear here.'));
+      items.push(h('div', { class: 'comments-empty chat-empty' }, 'No messages yet. Write to everyone working on this project, or mention ', h('code', {}, '@agent'), ' to talk to your AI agent — its replies appear here.'));
     }
     let prev: ChatMessage | null = null;
     for (const m of shown) {
       const color = colorFor(m.agent && m.login ? `${m.login}:agent` : m.login || m.author);
-      const grouped = prev && prev.author === m.author && m.ts - prev.ts < 5 * 60_000;
-      const unread = m.ts > this.lastRead && !this.mine(m);
+      const mine = this.mine(m);
+      // Own messages never group: each carries its own header so Recall stays reachable.
+      const grouped = prev && prev.author === m.author && m.ts - prev.ts < 5 * 60_000 && !mine;
+      const unread = m.ts > this.lastRead && !mine;
       const item = h('div', { class: `chat-msg${this.forMe(m) ? ' mention' : ''}${unread ? ' unread' : ''}${grouped ? ' grouped' : ''}`, 'data-id': m.id });
       if (!grouped) {
+        const tools = mine
+          ? h('div', { class: 'msg-tools' }, h('button', {
+            class: 'ghost', title: 'Recall this message for everyone',
+            onclick: (e: Event) => { e.preventDefault(); e.stopPropagation(); void this.recall(m); },
+          }, 'Recall'))
+          : null;
         item.append(h('div', { class: 'msg-head' },
           h('span', { class: 'msg-dot', style: `background:${color}` }),
           h('span', { class: 'msg-author' }, m.author),
-          h('span', { class: 'msg-time', title: new Date(m.ts).toLocaleString() }, relativeTime(m.ts, now))));
+          h('span', { class: 'msg-time', title: new Date(m.ts).toLocaleString() }, relativeTime(m.ts, now)),
+          h('span', { class: 'spacer' }),
+          tools));
+      }
+      if (m.replyTo) {
+        const parent = this.messages.find((x) => x.id === m.replyTo);
+        const preview = parent
+          ? `${parent.author}: ${parent.text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
+          : t('(earlier message)');
+        item.append(h('button', {
+          class: 'chat-reply-preview', type: 'button',
+          title: t('Jump to replied message'), 'aria-label': t('Jump to replied message'),
+          onclick: () => this.jumpToMessage(m.replyTo!),
+        }, `↪ ${preview}`));
       }
       item.append(h('div', { class: 'msg-text' }, ...this.textWithLinks(m.text), m.ref ? h('span', { class: 'chat-ref-wrap' }, ' → ', this.refLink(m.ref)) : null));
       items.push(item);
@@ -231,11 +256,23 @@ export class Chat {
     if (stick && atBottom || stick && this.opts.visible()) this.list.scrollTop = this.list.scrollHeight;
   }
 
+  private jumpToMessage(id: string): void {
+    const target = this.list.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
+    if (!target) return;
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    target.classList.remove('chat-flash');
+    void target.offsetWidth;
+    target.classList.add('chat-flash');
+    window.setTimeout(() => target.classList.remove('chat-flash'), 1500);
+  }
+
   // ------------------------------------------------------------ composing
 
   private grow(): void {
     this.input.style.height = 'auto';
-    this.input.style.height = `${Math.min(160, this.input.scrollHeight)}px`;
+    const cs = getComputedStyle(this.input);
+    const border = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+    this.input.style.height = `${Math.min(160, this.input.scrollHeight + border)}px`;
   }
 
   private async send(): Promise<void> {
@@ -247,6 +284,16 @@ export class Chat {
       this.input.value = '';
       this.picked.clear();
       this.grow();
+    } catch (err) {
+      toast((err as Error).message, 'bad');
+    }
+  }
+
+  /** Recall one of my messages: deleted from the shared doc, gone for everyone. */
+  private async recall(m: ChatMessage): Promise<void> {
+    try {
+      await api('POST', `/api/chat?project=${encodeURIComponent(this.opts.project())}`, { op: 'delete', id: m.id });
+      toast('Message recalled', 'ok', 1600);
     } catch (err) {
       toast((err as Error).message, 'bad');
     }

@@ -85,6 +85,21 @@ try {
   }));
   const pageWidthPt = (await (await doc.getPage(1)).getViewport({ scale: 1 })).width;
   assert.equal(pins.length, targets.length, 'one pin per printed comment, none for the TeX comment');
+
+  // The highlight must not swallow clicks meant for the PDF text underneath.
+  const hit = await page.evaluate(() => {
+    const marks = [...document.querySelectorAll('.pdf-comment-mark')] as HTMLElement[];
+    const none = marks.length > 0 && marks.every((m) => getComputedStyle(m).pointerEvents === 'none');
+    const visible = marks.find((m) => {
+      const r = m.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= window.innerHeight;
+    });
+    const r = visible?.getBoundingClientRect();
+    const at = r ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
+    return { none, onText: Boolean(at?.closest('.textLayer')) };
+  });
+  assert.ok(hit.none, 'PDF comment highlights do not receive pointer events');
+  assert.ok(hit.onText, 'clicking a highlighted word hits the PDF text layer');
   for (const t of targets) {
     const pin = pins.find((p) => p.title.includes(`PIN ${t}`));
     const want = expected.get(t)!;

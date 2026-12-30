@@ -94,9 +94,13 @@ try {
   assert.ok(created, 'created AI annotation is persisted in Y.Doc');
   assert.equal(created.path, 'main.tex');
 
-  // Clicking the highlight with a collapsed cursor opens the existing annotation popover.
+  // Clicking the highlight only places the caret so the commented text stays
+  // editable; the gutter badge opens the existing annotation popover.
   await page.locator('.cm-content').click();
   await page.locator('.cm-ai-range').first().click();
+  assert.equal(await page.locator('.ai-popover').count(), 0, 'clicking the highlight does not open the popover');
+  assert.ok(await page.evaluate(() => Boolean(document.activeElement?.closest('.cm-editor'))), 'editor keeps focus');
+  await page.locator('.cm-ai-marker').first().click();
   await page.waitForSelector('.ai-popover', { state: 'visible', timeout: 4000 });
   assert.match(await page.locator('.ai-popover').innerText(), /Clarify the beta sentence/);
 

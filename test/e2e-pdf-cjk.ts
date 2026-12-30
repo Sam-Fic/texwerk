@@ -38,7 +38,7 @@ const freePort = await new Promise<number>((resolve, reject) => {
 const tmp = await mkdtemp(join(tmpdir(), 'tw-cjk-e2e-'));
 const projectDir = join(tmp, 'cjkproj');
 await mkdir(projectDir, { recursive: true });
-const tex = '\\documentclass[12pt,fontset=fandol]{ctexart}\n\\pagestyle{empty}\n\\begin{document}\n{\\Huge 中文渲染验证}\\par\\vspace{12pt}{\\Huge 第二行中文测试}\\par\\vspace{12pt}{\\Large 基于视觉语言交互的无人机与机器狗协同导航方法研究}\n\\end{document}\n';
+const tex = '\\documentclass[12pt,fontset=fandol]{ctexart}\n\\pagestyle{empty}\n\\begin{document}\n{\\Huge 中文渲染验证}\\par\\vspace{12pt}{\\Huge 第二行中文测试}\\par\\vspace{12pt}{\\Large 中文排版与字体渲染检查}\n\\end{document}\n';
 await writeFile(join(projectDir, 'main.tex'), tex);
 
 const texRun = spawnSync('xelatex', ['-interaction=nonstopmode', '-halt-on-error', 'main.tex'], {

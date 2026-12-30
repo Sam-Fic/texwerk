@@ -11,6 +11,7 @@ import { Comments } from './comments.ts';
 import { AiAnnotationsPanel } from './aiAnnotations.ts';
 import { aiPresetName, aiPresets } from '@shared/aiAnnotations.ts';
 import { Chat } from './chat.ts';
+import { fitMiddle, fitMiddleAll } from './truncate.ts';
 import { authorRuns } from '@shared/provenance.ts';
 import { findInclude, graphicsPaths, resolveGraphic } from '@shared/figures.ts';
 import type { AuthorInfo } from '@shared/protocol.ts';
@@ -19,6 +20,7 @@ import { api, ApiError, copyText, deviceId, dialog, h, initials, menu, menuAt, p
 import { buildPresenceSummary } from './presence.ts';
 import { showPicker, showShareDialog, type Me } from './picker.ts';
 import { icon } from './icons.ts';
+import { openSettingsDialog } from './settings.ts';
 
 const AI_COLOR = '#e5a50a';
 
@@ -54,6 +56,9 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   let current: CodeEditor | null = null;
   let currentPath: string | null = null;
   let historyView: HistoryView | null = null;
+  // Bumped whenever the open editor changes, so late history events from the
+  // previous file cannot switch the buttons on.
+  let historyToken = 0;
 
   // ------------------------------------------------------------ chrome
   const presenceEl = h('div', { class: 'presence' });
@@ -76,10 +81,14 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   const agentBtn = h('button', { title: 'Launch an AI agent on the host, or mirror this project to a local folder' }, 'Agent…');
   const downloadBtn = h('button', { class: 'download-btn menu-trigger', title: 'Download', 'aria-expanded': 'false' }, h('span', {}, 'Download'), icon('arrow-down-s-line', 12));
   const shareBtn = h('button', { title: 'Who can open and edit this project' }, 'Share…');
-  const treeToggle = h('button', { class: 'tree-toggle', title: 'Hide Files sidebar (Ctrl+B)', 'aria-pressed': 'true' }, 'Files');
+  // Persistent sidebar toggle, modelled on VSCode's left activity/title-bar
+  // layout button: always in the same spot (even in the 901–1200px compact
+  // toolbar), never a text button that disappears or moves. Icon shows fold/unfold.
+  const treeToggle = h('button', { class: 'ghost icon-only tree-toggle on', title: 'Hide Files sidebar (Ctrl+B)', 'aria-label': 'Toggle Files sidebar', 'aria-pressed': 'true' }, icon('sidebar-fold-line'));
   // Narrow windows show one of editor and viewer at a time.
   const paneToggle = h('button', { class: 'pane-toggle', title: 'Switch between the editor and the PDF' }, 'PDF');
   const moreBtn = h('button', { class: 'ghost icon icon-only mobile-more', title: 'More actions', 'aria-label': 'More actions' }, icon('more-fill', 16));
+  const settingsBtn = h('button', { class: 'ghost icon-only settings-btn', title: 'Settings (Ctrl+,)', 'aria-label': 'Settings', onclick: () => openSettingsDialog() }, icon('settings-4-line'));
   paneToggle.addEventListener('click', () => {
     const showing = body.classList.toggle('show-viewer');
     body.classList.remove('show-tree');
@@ -116,6 +125,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   }
   const roBadge = h('span', { class: 'readonly-badge', title: 'You have view-only access to this project', hidden: true }, 'view only');
   const titleEl = h('span', { class: 'title', title: project }, projectName);
+  fitMiddle(titleEl);
   const toolbar = h('div', { class: 'toolbar' },
     brand,
     treeToggle,
@@ -128,26 +138,28 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     h('span', { class: 'spacer' }),
     presenceEl,
     h('span', { class: 'sep' }),
-    historyBtn, labelBtn, gitBtn, agentBtn, ...(access ? [shareBtn] : []), downloadBtn, paneToggle, moreBtn);
+    historyBtn, labelBtn, gitBtn, agentBtn, ...(access ? [shareBtn] : []), downloadBtn, paneToggle, settingsBtn, moreBtn);
 
   const statusConn = h('span', { class: 'status-conn' }, h('span', { class: 'dot' }), h('span', { class: 'status-conn-label' }, 'connecting'));
   const statusCompile = h('span', { class: 'status-compile' });
   const statusBusy = h('span', { class: 'busy status-busy' });
-  const statusCursor = h('span', { class: 'status-cursor' });
+  const statusCursor = h('span', { class: 'status-cursor' }, 'Ln 1, Col 1');
   const statusbar = h('div', { class: 'statusbar' }, statusConn, statusCompile, statusBusy, h('span', { class: 'spacer' }), statusCursor);
 
   const setStatus = (text: string | null) => { statusBusy.textContent = text ?? ''; };
 
-  const editorHead = h('div', { class: 'pane-head' }, h('span', { class: 'label' }, 'Editor'));
+  const editorHead = h('div', { class: 'pane-head editor-pane-head' });
   // Authors: colour the text by who last wrote each part of it.
   const authorsMap = doc.getMap<AuthorInfo>('authors');
   let showAuthors = false;
   try { showAuthors = localStorage.getItem('texwerk-show-authors') === '1'; } catch { /* default off */ }
+  editorHead.classList.toggle('showing-authors', showAuthors);
   const authorsBtn = h('button', { class: `ghost icon authors-toggle${showAuthors ? ' on' : ''}`, title: 'Colour the text by who last wrote it' }, 'Authors');
   const authorsLegend = h('span', { class: 'authors-legend' });
   authorsBtn.addEventListener('click', () => {
     showAuthors = !showAuthors;
     authorsBtn.classList.toggle('on', showAuthors);
+    editorHead.classList.toggle('showing-authors', showAuthors);
     try { localStorage.setItem('texwerk-show-authors', showAuthors ? '1' : '0'); } catch { /* ignore */ }
     updateAuthors();
   });
@@ -201,6 +213,34 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     current?.setVim(vimOn);
     current?.view.focus();
   });
+  // Undo and redo: the editor's own per-person history, the same one Ctrl+Z
+  // uses. A phone has no Ctrl+Z, so these are real buttons in the editor's
+  // header, next to the other editor-wide switches.
+  const undoBtn = h('button', { class: 'ghost icon icon-only', title: 'Undo (Ctrl+Z)', 'aria-label': 'Undo', disabled: true }, icon('arrow-go-back-line'));
+  const redoBtn = h('button', { class: 'ghost icon icon-only', title: 'Redo (Ctrl+Y / Ctrl+Shift+Z)', 'aria-label': 'Redo', disabled: true }, icon('arrow-go-forward-line'));
+
+  /**
+   * A tap on a button next to the editor must not blur it: on a phone that
+   * closes the on-screen keyboard and drops the caret. The action runs on
+   * pointerdown, which is cancelled so the editor keeps the focus; the click
+   * that follows is ignored, so it happens exactly once. A keyboard's Enter
+   * fires no pointerdown, and its click carries no click count, so it runs the
+   * action the way a tap does.
+   */
+  function tapAction(btn: HTMLElement, act: () => void): void {
+    btn.addEventListener('pointerdown', (e) => {
+      if (!e.isPrimary || e.button !== 0) return;
+      e.preventDefault();
+      act();
+    });
+    btn.addEventListener('click', (e) => {
+      if (e.detail > 0) return; // a pointer click: the pointerdown ran it
+      act();
+    });
+  }
+  tapAction(undoBtn, () => current?.undo());
+  tapAction(redoBtn, () => current?.redo());
+
   authorsMap.observe(() => scheduleAuthors());
   const editorHost = h('div', { class: 'editor-host' });
   const editorPane = h('div', { class: 'pane editor-pane' }, editorHead, editorHost);
@@ -444,8 +484,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   const shell = h('div', { class: 'shell' }, toolbar, h('div'), body, statusbar);
   app.replaceChildren(shell);
   restoreLayout(body);
-  treeToggle.setAttribute('aria-pressed', String(!body.classList.contains('tree-collapsed')));
-  if (body.classList.contains('tree-collapsed')) treeToggle.title = 'Show Files sidebar (Ctrl+B)';
+  syncTreeToggleState(body, treeToggle);
   narrowQuery.addEventListener('change', () => {
     if (!narrowQuery.matches) {
       body.classList.remove('show-tree');
@@ -538,6 +577,12 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     } else if (event.t === 'host_control') {
       hostControl = event.control;
       if (compile) setCompile(compile);
+    } else if (event.t === 'role') {
+      if (event.readOnly !== readOnly) {
+        readOnly = event.readOnly;
+        applyReadOnly();
+        toast(event.readOnly ? 'You now have view-only access' : 'You can edit again');
+      }
     } else if (event.t === 'compile_request') {
       // Browser-initiated requests are handled by the host's NeoSetzer; if this
       // browser clicked, runCompile() already showed a confirmation toast.
@@ -577,7 +622,10 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     if (to === project) return;
     project = to;
     projectName = to.split('/').pop()!;
+    titleEl.dataset.midFull = projectName;
     titleEl.textContent = projectName;
+    updateTitleAffordance();
+    fitMiddle(titleEl);
     updateDocumentTitle();
     const params = new URLSearchParams(location.search);
     params.set('project', to);
@@ -591,7 +639,9 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   let renaming = false;
   const updateTitleAffordance = () => {
     titleEl.classList.toggle('editable', canRename && !readOnly);
-    titleEl.title = canRename && !readOnly ? `${project} — click to rename` : project;
+    titleEl.dataset.midFull = projectName;
+    titleEl.title = canRename && !readOnly ? `${projectName} — click to rename` : projectName;
+    fitMiddle(titleEl);
   };
   if (access) {
     void api<{ canManage?: boolean }>('GET', `/api/access?project=${encodeURIComponent(project)}`)
@@ -622,7 +672,14 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     current?.destroy();
     current = null;
     currentPath = null;
-    editorHead.replaceChildren(h('span', { class: 'label' }, 'Editor'));
+    // No editor, no history: the undo/redo buttons stay greyed out.
+    historyToken++;
+    undoBtn.disabled = true;
+    redoBtn.disabled = true;
+    editorHead.replaceChildren(
+      h('div', { class: 'pane-head-main' },
+        h('span', { class: 'pane-head-id' }, h('span', { class: 'label' }, 'Editor'))),
+      h('div', { class: 'pane-head-sub' }, authorsLegend));
     editorHost.replaceChildren(h('div', { class: 'editor-placeholder' },
       h('div', {}, h('div', {}, 'No file open.'), h('div', { class: 'muted' }, 'Pick a file on the left, or drop files there to upload.'))));
     awareness.setLocalStateField('file', null);
@@ -667,6 +724,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
       // Our caret leaves the old file before it appears in the new one.
       awareness.setLocalStateField('cursor', null);
       editorHost.replaceChildren();
+      const token = ++historyToken;
       current = new CodeEditor(editorHost, {
         path,
         ytext,
@@ -693,21 +751,34 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
           aiPanel.compose(path, from, to, quote, rect, () => current?.view.focus());
         },
         onOpenAiAnnotation: (id, rect) => aiPanel.openAnnotation(id, rect),
+        onHistory: (state) => {
+          // A file switch makes the previous editor's late events irrelevant.
+          if (token !== historyToken) return;
+          undoBtn.disabled = !state.canUndo;
+          redoBtn.disabled = !state.canRedo;
+        },
       });
       currentPath = path;
       updateEditorComments();
       awareness.setLocalStateField('file', path);
       const isMain = path === settings.mainFile;
+      // Two fixed-height rows: main title row (always --bar-h) + optional
+      // Authors legend sub-row (the exact same height). Enabling Authors
+      // therefore doubles the bar height (32+32=64px on desktop/iPad >900px,
+      // 44+44=88px on mobile layout), like VSCode's editor title + sub-bar.
       editorHead.replaceChildren(
-        h('span', { class: 'label' }, 'Editor'),
-        h('span', { class: 'path' }, path),
-        isMain ? h('span', { class: 'main-badge' }, 'MAIN') : '',
-        h('span', { class: 'spacer' }),
-        authorsLegend,
-        authorsBtn,
-        spellBtn,
-        vimBtn);
+        h('div', { class: 'pane-head-main' },
+          h('span', { class: 'pane-head-id' },
+            h('span', { class: 'label' }, 'Editor'),
+            h('span', { class: 'path' }, path),
+            isMain ? h('span', { class: 'main-badge' }, 'MAIN') : ''),
+          h('span', { class: 'pane-head-actions' },
+            h('span', { class: 'pane-head-group undo-group' }, undoBtn, redoBtn),
+            h('span', { class: 'pane-head-group toggles-group' }, authorsBtn, spellBtn, vimBtn))),
+        h('div', { class: 'pane-head-sub' }, authorsLegend));
       updateAuthors();
+      // A long path is cut in the middle, so the file name stays readable.
+      fitMiddleAll(editorHead, '.path');
       tree.select(path);
       const url = new URL(location.href);
       url.searchParams.set('file', path);
@@ -1275,6 +1346,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
   // Phones hide the secondary toolbar buttons and presence; keep every action and collaborator reachable from one ⋯ menu.
   moreBtn.addEventListener('click', () => {
     const items: Node[] = [];
+    const compactToolbar = innerWidth <= 1200;
     const others = presencePeople.filter((p) => !p.isMe);
     if (others.length) {
       items.push(h('div', { class: 'menu-head' }, 'People'));
@@ -1302,6 +1374,7 @@ export async function renderEditor(app: HTMLElement, project: string, meInfo: Me
     if (access) items.push(h('button', { onclick: () => shareBtn.click() }, 'Share…'));
     if (!pdfInfoBtn.hidden) items.push(h('button', { onclick: () => pdfInfoBtn.click() }, 'PDF size & speed…'));
     items.push(h('div', { class: 'menu-sep' }), h('button', { onclick: () => menu(moreBtn, downloadItems()) }, 'Download…'));
+    items.push(h('button', { class: 'menu-settings-item', onclick: () => openSettingsDialog() }, 'Settings…', h('span', { class: 'hint' }, 'Ctrl+,')));
     toggleMenu(moreBtn, items);
   });
 
@@ -1407,10 +1480,18 @@ function restoreLayout(body: HTMLElement): void {
   body.classList.toggle('tree-collapsed', Boolean(saved.treeCollapsed));
 }
 
+function syncTreeToggleState(body: HTMLElement, toggleBtn: HTMLElement): void {
+  const collapsed = body.classList.contains('tree-collapsed');
+  toggleBtn.setAttribute('aria-pressed', String(!collapsed));
+  toggleBtn.classList.toggle('on', !collapsed);
+  toggleBtn.title = collapsed ? 'Show Files sidebar (Ctrl+B)' : 'Hide Files sidebar (Ctrl+B)';
+  toggleBtn.setAttribute('aria-label', toggleBtn.title);
+  toggleBtn.replaceChildren(icon(collapsed ? 'sidebar-unfold-line' : 'sidebar-fold-line'));
+}
+
 function setTreeCollapsed(body: HTMLElement, toggleBtn: HTMLElement, on: boolean): void {
   body.classList.toggle('tree-collapsed', on);
-  toggleBtn.setAttribute('aria-pressed', String(!on));
-  toggleBtn.title = on ? 'Show Files sidebar (Ctrl+B)' : 'Hide Files sidebar (Ctrl+B)';
+  syncTreeToggleState(body, toggleBtn);
   writeSavedLayout({ ...readSavedLayout(), treeCollapsed: on });
 }
 

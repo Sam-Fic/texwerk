@@ -3,6 +3,7 @@ import { extensionOf, IMAGE_EXTENSIONS } from '@shared/files.ts';
 import type { BinInfo } from '@shared/protocol.ts';
 import { api, confirmDialog, dialog, h, menuAt, prompt, toast, upload, withName } from './ui.ts';
 import { icon } from './icons.ts';
+import { fitMiddleAll, unwatchMiddle } from './truncate.ts';
 import type { PresenceFileDot } from './presence.ts';
 
 /**
@@ -157,6 +158,10 @@ export class FileTree {
     const scroll = this.list.scrollTop;
     this.list.replaceChildren(...(rows.length ? rows : [h('div', { class: 'tree-empty' }, 'Empty project. Drop files here or create one with +file.')]));
     this.list.scrollTop = scroll;
+    // Desktop rows truncate long names in the middle; phone rows (≤900px)
+    // scroll horizontally at full width by design (see ui-guidelines 3.3).
+    if (innerWidth > 900) fitMiddleAll(this.list, '.tree-row .name');
+    else unwatchMiddle(this.list);
     const input = this.list.querySelector('input.rename') as HTMLInputElement | null;
     if (input) { input.focus(); const dot = input.value.lastIndexOf('.'); input.setSelectionRange(0, dot > 0 ? dot : input.value.length); }
   }

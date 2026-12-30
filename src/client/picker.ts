@@ -1,5 +1,7 @@
 import { api, confirmDialog, copyText, dialog, h, prompt, toast, toggleMenu } from './ui.ts';
 import { icon } from './icons.ts';
+import { fitMiddleAll } from './truncate.ts';
+import { openSettingsDialog } from './settings.ts';
 
 /**
  * The projects browser, ported from DeckWerk's deck picker: a file manager
@@ -226,7 +228,7 @@ export function showPicker(opts: { me: Me; dismissable: boolean; folder?: string
     }
   };
 
-  const render = async () => {
+  const renderRows = async () => {
     let data: { projects: ProjectEntry[]; folders: FolderEntry[] };
     try { data = await api('GET', '/api/projects'); } catch { list.replaceChildren(h('div', { class: 'picker-group' }, 'Could not reach the server.')); return; }
     if (opts.me.access && publicOnly) { renderPublic(data); return; }
@@ -248,6 +250,13 @@ export function showPicker(opts: { me: Me; dismissable: boolean; folder?: string
       list.append(h('div', { class: 'picker-group' }, g));
       for (const p of entries) list.append(projectRow(p, data.folders));
     }
+  };
+
+  const render = async () => {
+    await renderRows();
+    // A long project or folder name is cut in the middle, so its tail stays readable.
+    fitMiddleAll(list, '.picker-name');
+    fitMiddleAll(box, '.picker-trail .picker-crumb');
   };
 
   // ------------------------------------------------------------ footer
@@ -317,8 +326,9 @@ export function showPicker(opts: { me: Me; dismissable: boolean; folder?: string
     h('button', { title: 'Deleted projects and folders', onclick: () => showProjectTrash(() => void render()) }, 'Trash…'));
 
   const who = opts.me.access ? h('span', { class: 'picker-who', title: opts.me.you.login }, `${opts.me.you.name}${opts.me.admin ? ' · admin' : ''}`) : '';
+  const settingsBtn = h('button', { class: 'ghost icon-only picker-settings-btn', title: 'Settings (Ctrl+,)', 'aria-label': 'Settings', onclick: () => openSettingsDialog() }, icon('settings-4-line'));
   box.append(
-    h('div', { class: 'picker-head' }, h('h2', {}, 'Projects on this server'), trail, opts.me.access ? scope : '', who),
+    h('div', { class: 'picker-head' }, h('h2', {}, 'Projects on this server'), trail, opts.me.access ? scope : '', who, settingsBtn),
     h('div', { class: 'picker-columns' }, rowGroup(pickerRow('div', 'Name', ['Size', 'Last edit', 'Created', 'Editing', 'Owner', 'Access']), [])),
     list,
     h('div', { class: 'picker-foot' }, progress, actions));
