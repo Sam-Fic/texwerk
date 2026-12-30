@@ -741,6 +741,8 @@ author) and is kept current while this mirror runs. A message containing
     node .texwerk/tw chat                      # the conversation (--since <id> for what came after it)
     node .texwerk/tw say "Done, see main.tex:42"
     node .texwerk/tw say "Fixed" --ref main.tex:42      # with a link to a line (or --ref comment:<id>)
+    node .texwerk/tw say "@Sam Done" --mention Sam --reply-to <msgId>   # @mention + thread reply
+    node .texwerk/tw context [<msgId>]                # full context bundle for an @agent message
     node .texwerk/tw chat --wait               # block until someone writes @agent, then print it
     node .texwerk/tw chat --wait --all         # … or until anyone (not an agent) writes anything
 

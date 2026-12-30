@@ -59,7 +59,7 @@ test('paths: unsafe paths and reserved folders are refused', () => {
 });
 
 test('projectFolderName keeps Unicode letters and never returns - or empty', () => {
-  assert.equal(projectFolderName('开题报告'), '开题报告');
+  assert.equal(projectFolderName('论文初稿'), '论文初稿');
   assert.equal(projectFolderName('My Paper (2026)'), 'My-Paper-2026');
   assert.equal(projectFolderName('../../etc/passwd'), 'etc-passwd');
   assert.equal(projectFolderName('论文 v2.1'), '论文-v2.1');
@@ -448,6 +448,39 @@ test('chat is saved to chat.jsonl, restored on open, and committed with labels',
   }
 });
 
+test('chat: a sender can recall their own message, nobody else can', async () => {
+  const { mkdir } = await import('node:fs/promises');
+  const { startServer } = await import('../src/server/server.ts');
+  const root = await mkdtemp(join(tmpdir(), 'texwerk-chatrecall-'));
+  await mkdir(join(root, 'projects', 'Paper'), { recursive: true });
+  await writeFile(join(root, 'projects', 'Paper', 'main.tex'), 'Hello.\n');
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const server = await startServer({ rootDir: join(root, 'projects'), clientDir: null, bridgeFile: null, port, host: '127.0.0.1', access: null });
+  const url = `http://127.0.0.1:${port}/api/chat?project=Paper`;
+  const post = (name: string, body: unknown) => fetch(`${url}&name=${name}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const list = async () => (await (await fetch(`${url}&name=Bob`)).json() as { messages: Array<{ id: string; text: string }> }).messages;
+  try {
+    const sent = await post('Bob', { text: 'typo' });
+    assert.equal(sent.status, 200);
+    const { message } = await sent.json() as { message: { id: string } };
+    assert.equal((await post('Bob', { text: 'keep me' })).status, 200);
+    assert.equal((await post('Ann', { op: 'delete', id: message.id })).status, 400);
+    assert.deepEqual((await list()).map((m) => m.text), ['typo', 'keep me'], 'someone else cannot recall it');
+    assert.equal((await post('Bob', { op: 'delete', id: message.id })).status, 200);
+    assert.deepEqual((await list()).map((m) => m.text), ['keep me']);
+    assert.equal((await post('Bob', { op: 'delete', id: message.id })).status, 400, 'already recalled');
+    await server.close();
+    const saved = (await readFile(join(root, 'projects', 'Paper', '.texwerk', 'chat.jsonl'), 'utf8'))
+      .split('\n').filter(Boolean).map((l) => JSON.parse(l) as { text: string });
+    assert.deepEqual(saved.map((m) => m.text), ['keep me']);
+  } finally {
+    await server.close().catch(() => {});
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('agents chat through the mirror: tw say, tw chat, tw chat --wait, chat.md', async () => {
   const { mkdir } = await import('node:fs/promises');
   const { spawn, execFile } = await import('node:child_process');
@@ -730,4 +763,108 @@ test('comment prompts: selection, placeholders and digest', async () => {
 
   const appended = renderCommentPrompt('Fix these:', 'Paper', [threads[0]]);
   assert.ok(appended.startsWith('Fix these:\n\n### [aa]'));
+});
+
+test('mergeExplicitMentions combines base and explicit mentions cleanly', async () => {
+  const { mergeExplicitMentions } = await import('../src/shared/chat.ts');
+  const peers = ['Ann', { name: 'Bo Li' }];
+  // Base order kept, offline explicit kept, @ stripped, peer casing applied, agent canonicalised.
+  assert.deepEqual(
+    mergeExplicitMentions(['agent', 'offbase'], ['@agent', '@ann', 'bo li', 'OfflineGuy', '@offlineguy'], peers),
+    ['agent', 'offbase', 'Ann', 'Bo Li', 'OfflineGuy'],
+  );
+  // Commas split, broadcasts excluded from explicit, case-insensitive dedupe.
+  assert.deepEqual(mergeExplicitMentions([], ['@all, @everyone, @Neo, neo', 'AGENT', 'agent'], ['Neo']), ['Neo', 'agent']);
+  // Control chars/newlines and names > 40 chars dropped.
+  assert.deepEqual(mergeExplicitMentions(['x'], ['bad\nname', 'a\tb', 'y'.repeat(41), 'ok\u0000'], []), ['x']);
+  assert.deepEqual(mergeExplicitMentions([], undefined, peers), []);
+});
+
+test('claimMessageIds claims only existing, unclaimed ids and expires after TTL', async () => {
+  const { claimMessageIds } = await import('../src/shared/chat.ts');
+  const claims = new Map<string, number>();
+  const existing = new Set(['a', 'b', 'c']);
+  assert.deepEqual(claimMessageIds(claims, existing, ['a', 'a', 'ghost', 'b'], 1000, 100), ['a', 'b']);
+  // Second host trying within TTL gets nothing for 'a'/'b', gets fresh 'c'.
+  assert.deepEqual(claimMessageIds(claims, existing, ['a', 'c'], 1050, 100), ['c']);
+  // After TTL, expired claims are collected and can be claimed again.
+  assert.deepEqual(claimMessageIds(claims, existing, ['a'], 1100, 100), ['a']);
+  assert.equal(claims.has('b'), false);
+});
+
+test('replyTo round-trips and Project.say only links existing chat messages', async () => {
+  const { mkdir } = await import('node:fs/promises');
+  const { Project } = await import('../src/server/project.ts');
+  const { cleanMessage, formatChatLine, fromJsonl, toJsonl } = await import('../src/shared/chat.ts');
+  assert.equal(cleanMessage({ id: '1', text: 'x', replyTo: '  abc  ' })?.replyTo, 'abc');
+  assert.equal(cleanMessage({ id: '1', text: 'x', replyTo: '   ' })?.replyTo, undefined);
+  assert.equal(cleanMessage({ id: '1', text: 'x', replyTo: 'y'.repeat(100) })?.replyTo?.length, 80);
+  const clean = cleanMessage({ id: '2', text: 'reply', replyTo: '1' })!;
+  assert.equal(fromJsonl(toJsonl([clean]))[0].replyTo, '1');
+  assert.ok(formatChatLine(clean).includes('[reply to 1]'));
+  assert.ok(!formatChatLine(cleanMessage({ id: '3', text: 'plain' })!).includes('reply to'));
+
+  const root = await mkdtemp(join(tmpdir(), 'texwerk-reply-'));
+  const dir = join(root, 'Paper');
+  await mkdir(dir);
+  await writeFile(join(dir, 'main.tex'), 'Hello.\n');
+  const p = new Project('Paper', dir);
+  await p.open();
+  try {
+    const first = p.say('hello', { author: 'Ann', login: 'ann@x', agent: false }, ['Ann']);
+    const ok = p.say('with reply', { author: 'Bo', login: 'bo@x', agent: false }, ['Ann'], undefined, first.id, ['@Agent', 'Cid']);
+    assert.equal(ok.replyTo, first.id);
+    assert.ok(ok.mentions.includes('agent') && ok.mentions.includes('Cid'));
+    const missing = p.say('bad reply', { author: 'Bo', login: 'bo@x', agent: false }, [], undefined, 'does-not-exist');
+    assert.equal(missing.replyTo, undefined);
+    assert.equal('replyTo' in missing, false);
+    assert.deepEqual(p.claimChatMessages([first.id, 'ghost']), [first.id]);
+    assert.deepEqual(p.claimChatMessages([first.id]), []);
+  } finally {
+    await p.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('buildAgentContextMarkdown renders trigger, parent, threads, index and commands', async () => {
+  const { buildAgentContextMarkdown } = await import('../src/shared/agentContext.ts');
+  const chat = [
+    { id: 'm0', author: 'Ann', agent: false, ts: Date.UTC(2026, 0, 1, 10, 0), text: 'parent question', mentions: [] },
+    { id: 'm1', author: 'Bo', agent: false, ts: Date.UTC(2026, 0, 1, 10, 5), text: 'hi @agent please look at comment:c1 and file.tex:2', mentions: ['agent'], replyTo: 'm0', ref: { commentId: 'c1' } },
+    { id: 'm2', author: 'Ann · agent', agent: true, ts: Date.UTC(2026, 0, 1, 10, 6), text: 'bot reply', mentions: [] },
+  ];
+  const threads = [
+    { id: 'c1', path: 'file.tex', from: 0, to: 5, line: 2, quote: 'exact quoted words', author: 'Ann', login: 'a', createdAt: 1, resolved: false,
+      messages: [{ id: 'cm1', author: 'Ann', login: 'a', ts: Date.UTC(2026, 0, 1, 9, 0), text: 'first comment msg' }, { id: 'cm2', author: 'Bo', login: 'b', ts: Date.UTC(2026, 0, 1, 9, 30), text: 'second comment msg' }] },
+    { id: 'c2', path: 'other.tex', from: 0, to: 3, line: 9, quote: 'open q', author: 'Bo', login: 'b', createdAt: 2, resolved: false, messages: [] },
+    { id: 'c3', path: 'old.tex', from: 0, to: 3, line: 1, quote: 'done', author: 'Ann', login: 'a', createdAt: 3, resolved: true, messages: [] },
+  ];
+
+  // Explicit triggerId missing -> null; non-fresh selection prefers latest @agent human message.
+  assert.equal(buildAgentContextMarkdown({ projectId: 'P', chat, threads, peerNames: [], triggerId: 'nope' }), null);
+  assert.equal(buildAgentContextMarkdown({ projectId: 'P', chat: [chat[2]], threads, peerNames: [] }), null);
+  const auto = buildAgentContextMarkdown({ projectId: 'P', chat, threads, peerNames: ['Ann'], nowMs: Date.UTC(2026, 0, 1, 11) })!;
+  assert.ok(auto.includes('[m1]') && !auto.includes('### Message text\n\n> bot reply'));
+
+  const md = buildAgentContextMarkdown({
+    projectId: 'P', chat, threads, peerNames: ['Ann', 'Bo'], triggerId: 'm1', nowMs: Date.UTC(2026, 0, 1, 11),
+    fileSnippet: { path: 'file.tex', line: 2, lines: [{ n: 1, text: 'a', current: false }, { n: 2, text: 'b', current: true }] },
+  })!;
+  assert.ok(md.includes('# @agent Context — P') && md.includes('> **Data boundary**'));
+  assert.ok(md.includes('## Trigger message(s)') && md.includes('[m1]') && md.includes('ref: comment:'));
+  assert.ok(md.includes('### Parent message (replyTo)') && md.includes('> parent question'));
+  assert.ok(md.includes('## Referenced comment thread(s)') && md.includes('exact quoted words') && md.includes('first comment msg') && md.includes('second comment msg'));
+  assert.ok(md.includes('Thread `c1` not found') === false);
+  assert.ok(md.includes('## Referenced file snippet') && md.includes('→ 2 | b'));
+  assert.ok(md.includes('## Open comments index') && md.includes('[c1]') && md.includes('[c2]') && !md.includes('[c3]'));
+  assert.ok(md.includes('resolved threads: 1') && md.includes('node .texwerk/tw comments --id <id>'));
+  assert.ok(md.includes('## Recent chat (last 20, oldest first)') && md.includes('## People currently connected'));
+  assert.ok(md.includes('--mention ') && md.includes('--reply-to m1') && md.includes('node .texwerk/tw context m1 --fresh'));
+  assert.ok(md.includes('--ref comment:c1') && md.includes('node .texwerk/tw reply c1'));
+
+  // Fallback to newest human message when nobody mentioned @agent; missing inline thread noted.
+  const noAgent = buildAgentContextMarkdown({ projectId: 'P', chat: [chat[0], chat[2]], threads: [], peerNames: [] })!;
+  assert.ok(noAgent.includes('[m0]'));
+  const ghost = buildAgentContextMarkdown({ projectId: 'P', chat: [{ ...chat[0], text: 'see comment:zz99' }], threads: [], peerNames: [] })!;
+  assert.ok(ghost.includes('Thread `zz99` not found') && ghost.includes('node .texwerk/tw comments --all'));
 });

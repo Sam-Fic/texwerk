@@ -17,7 +17,7 @@ import {
 import { setYText } from '../shared/textDiff.ts';
 import { allPromptPresets, allThreads, type CommentMessage, type CommentPromptPreset, type CommentThread, type ThreadMap } from '../shared/comments.ts';
 import type { AiAnnotationStored } from '../shared/aiAnnotations.ts';
-import { chatArray, cleanMessage, findMentions, fromJsonl, toJsonl, type ChatMessage, type ChatRef } from '../shared/chat.ts';
+import { chatArray, claimMessageIds, cleanMessage, findMentions, fromJsonl, mergeExplicitMentions, toJsonl, type ChatMessage, type ChatRef } from '../shared/chat.ts';
 import { authorRuns } from '../shared/provenance.ts';
 import { isMassDeletion, MASS_DELETION_WINDOW_MS } from '../shared/deletionGuard.ts';
 import { BUILD_DIR, pdfWeight, runLatexmk } from './compile.ts';
@@ -1310,6 +1310,8 @@ export class Project {
 
   private chatSaveTimer: NodeJS.Timeout | null = null;
   private readonly chatWaiters: Array<() => void> = [];
+  /** In-memory chat message claims (message id -> claimed-at ms) for multi-host @agent. */
+  private readonly chatClaims = new Map<string, number>();
 
   private chatFile(): string {
     return join(this.dir, '.texwerk', 'chat.jsonl');
@@ -1354,14 +1356,36 @@ export class Project {
     }, { author: 'disk' });
   }
 
-  /** Post a message; `names` are the people it may mention (everyone present). */
-  say(text: string, who: { author: string; login: string; agent: boolean }, names: string[], ref?: ChatRef): ChatMessage {
+  /**
+   * Post a message; `names` are the people it may mention (everyone present).
+   * `explicitMentions` (e.g. `tw say --mention`) are merged in even when not written as `@name` in `text`.
+   */
+  say(text: string, who: { author: string; login: string; agent: boolean }, names: string[], ref?: ChatRef, replyTo?: string, explicitMentions?: string[] | null): ChatMessage {
+    const rawReply = typeof replyTo === 'string' ? replyTo.trim().slice(0, 80) : '';
+    const validReply = rawReply && this.chat.toArray().some((m) => m.id === rawReply) ? rawReply : undefined;
+    const found = findMentions(text, names);
     const m = cleanMessage({
       id: randomUUID().slice(0, 8), author: who.author, login: who.login, agent: who.agent, ts: Date.now(), text,
-      mentions: findMentions(text, names), ref,
+      mentions: explicitMentions ? mergeExplicitMentions(found, explicitMentions, names) : found,
+      ref,
+      ...(validReply ? { replyTo: validReply } : {}),
     })!;
     this.doc.transact(() => this.chat.push([m]), { author: who.author });
     return m;
+  }
+
+  /** Try to claim chat messages by id (for multi-host agents); returns ids claimed by this call. */
+  claimChatMessages(ids: string[], ttlMs = 5 * 60 * 1000): string[] {
+    return claimMessageIds(this.chatClaims, new Set(this.chat.toArray().map((m) => m.id)), ids, Date.now(), ttlMs);
+  }
+
+  /** Recall (delete) one of your own messages; the change broadcasts to every client. */
+  deleteChatMessage(id: string, login: string): void {
+    const index = this.chat.toArray().findIndex((m) => m.id === id);
+    if (index < 0) throw new Error('no such message');
+    const message = this.chat.get(index);
+    if (message.login !== login) throw new Error('you can only recall your own messages');
+    this.doc.transact(() => this.chat.delete(index, 1), { author: login });
   }
 
   /** Resolves on the next chat message, or after `ms`. */

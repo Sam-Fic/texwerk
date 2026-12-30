@@ -23,7 +23,8 @@ const savePdf = async () => {
 
 const stamp = (ts) => new Date(ts).toISOString().slice(0, 16).replace('T', ' ');
 const line = (m) => '[' + m.id + '] ' + stamp(m.ts) + ' ' + m.author + ': ' + m.text.split('\\n').join('\\n    ')
-  + (m.ref ? ' [→ ' + (m.ref.commentId ? 'comment ' + m.ref.commentId : m.ref.file + ':' + m.ref.line) + ']' : '');
+  + (m.ref ? ' [→ ' + (m.ref.commentId ? 'comment ' + m.ref.commentId : m.ref.file + ':' + m.ref.line) + ']' : '')
+  + (m.replyTo ? ' [reply to ' + m.replyTo + ']' : '');
 const getChat = async (since, wait) => {
   const r = await fetch(chatUrl + (since ? '&since=' + encodeURIComponent(since) : '') + (wait ? '&wait=1' : ''), { headers: { 'x-texwerk-bridge': '1' } });
   const j = await r.json();
@@ -160,7 +161,11 @@ const show = (c) => {
       if (!since && !list.length) { await new Promise((r) => setTimeout(r, 2000)); continue; }
       if (list.length) since = list[list.length - 1].id;
       const hits = list.filter((m) => !m.agent && (args.includes('--all') || m.mentions.some((x) => x === 'agent' || x === 'all' || x === 'everyone')));
-      if (hits.length) { for (const m of hits) console.log(line(m)); return; }
+      if (hits.length) {
+        for (const m of hits) console.log(line(m));
+        console.error('Tip: run "tw context ' + hits[hits.length - 1].id + ' --fresh" to read full context (referenced comments, open comments index, editor selection).');
+        return;
+      }
     }
   }
   if (cmd === 'chat') {
@@ -170,15 +175,78 @@ const show = (c) => {
     return;
   }
   if (cmd === 'say') {
-    const ref = opt('--ref');
-    const ri = args.indexOf('--ref');
-    const text = (ri >= 0 ? args.slice(0, ri).concat(args.slice(ri + 2)) : args).join(' ');
-    if (!text) { console.error('usage: tw say "text" [--ref file:line | --ref comment:<id>]'); process.exit(2); }
-    const r = await fetch(chatUrl, { method: 'POST', headers: { 'x-texwerk-bridge': '1', 'content-type': 'application/json' }, body: JSON.stringify({ text, ref }) });
+    const mentionArgs = [];
+    let replyTo = '';
+    let ref;
+    const textParts = [];
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === '--mention') {
+        if (i + 1 < args.length && !args[i + 1].startsWith('--')) mentionArgs.push(args[++i]);
+      } else if (a.startsWith('--mention=')) {
+        mentionArgs.push(a.slice('--mention='.length));
+      } else if (a === '--reply-to') {
+        if (i + 1 < args.length && !args[i + 1].startsWith('--')) replyTo = args[++i];
+      } else if (a.startsWith('--reply-to=')) {
+        replyTo = a.slice('--reply-to='.length);
+      } else if (a === '--ref') {
+        if (i + 1 < args.length) ref = args[++i];
+      } else if (a.startsWith('--ref=')) {
+        ref = a.slice('--ref='.length);
+      } else {
+        textParts.push(a);
+      }
+    }
+    const text = textParts.join(' ');
+    if (!text) { console.error('usage: tw say "text" [--mention <name>] [--reply-to <id>] [--ref file:line | --ref comment:<id>]'); process.exit(2); }
+    const body = { text, ref };
+    if (mentionArgs.length) body.mentions = mentionArgs;
+    if (replyTo) body.replyTo = replyTo;
+    const r = await fetch(chatUrl, { method: 'POST', headers: { 'x-texwerk-bridge': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const j = await r.json();
     if (!r.ok) { console.error(j.error); process.exit(1); }
     console.log('sent ' + j.message.id);
     return;
+  }
+  if (cmd === 'context') {
+    const fs = require('fs');
+    const path = require('path');
+    let messageId;
+    let pid = cfg.project;
+    let fresh = false;
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === '--fresh') fresh = true;
+      else if (a === '--project' && i + 1 < args.length) pid = args[++i];
+      else if (a.startsWith('--project=')) pid = a.slice('--project='.length);
+      else if (a.startsWith('--')) { /* ignore unknown flags */ }
+      else if (messageId === undefined) messageId = a;
+    }
+    const safeId = String(messageId || '').replace(/[^\\w.-]+/g, '_').replace(/^[._]+|[._]+$/g, '').slice(0, 80) || 'context';
+    const localDir = path.join(__dirname, 'agent-context');
+    const localPath = path.join(localDir, safeId + '.md');
+    if (!fresh && messageId && fs.existsSync(localPath)) {
+      process.stdout.write(fs.readFileSync(localPath, 'utf8'));
+      return;
+    }
+    try {
+      const r = await fetch(cfg.origin + '/api/agent/context?project=' + encodeURIComponent(pid || '') + '&message=' + encodeURIComponent(messageId || '') + '&fresh=' + (fresh ? '1' : '0') + name, { headers: { 'x-texwerk-bridge': '1' } });
+      const j = await r.json().catch(() => null);
+      if (r.ok && j && j.ok && typeof j.markdown === 'string') {
+        process.stdout.write(j.markdown);
+        if (!j.markdown.endsWith('\\n')) process.stdout.write('\\n');
+        if (messageId) {
+          try { fs.mkdirSync(localDir, { recursive: true }); fs.writeFileSync(localPath, j.markdown, 'utf8'); } catch {}
+        }
+        return;
+      }
+    } catch {}
+    if (messageId && fs.existsSync(localPath)) {
+      process.stdout.write(fs.readFileSync(localPath, 'utf8'));
+      return;
+    }
+    console.error('could not fetch agent context' + (messageId ? ' for ' + messageId : ''));
+    process.exit(1);
   }
   if (cmd === 'help' || cmd === '-h' || cmd === '--help') {
     console.log([
@@ -188,7 +256,8 @@ const show = (c) => {
       'node .texwerk/tw presets [--json] | presets add <name> "template" | presets delete <id>',
       'node .texwerk/tw chat [--since <id>]          print the chat',
       'node .texwerk/tw chat --wait [--all]          wait for the next message to @agent (--all: any message by a person)',
-      'node .texwerk/tw say "text" [--ref file:line | --ref comment:<id>]',
+      'node .texwerk/tw say "text" [--mention <name>] [--reply-to <id>] [--ref file:line | --ref comment:<id>]',
+      'node .texwerk/tw context [messageId] [--fresh] [--project <pid>]   markdown bundle for answering @agent (cached in .texwerk/agent-context/)',
     ].join('\\n'));
     return;
   }

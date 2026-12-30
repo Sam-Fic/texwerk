@@ -23,7 +23,7 @@ export const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'b
 
 /**
  * A readable local folder name for mirroring a project. Keeps Unicode letters
- * and digits (so "开题报告" stays "开题报告" instead of collapsing to "-"),
+ * and digits (so "论文初稿" stays "论文初稿" instead of collapsing to "-"),
  * strips unsafe separators and dot-only prefixes, and never returns empty.
  */
 export function projectFolderName(name: string): string {

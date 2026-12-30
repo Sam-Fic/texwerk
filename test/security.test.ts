@@ -18,6 +18,7 @@ import { WebSocket } from 'ws';
 import { MSG_SYNC } from '../src/shared/protocol.ts';
 import { refusal } from '../src/server/origin.ts';
 import { unsafeKeys } from '../src/server/project.ts';
+import { readGuestRoles, writeGuestRoles } from '../src/server/access.ts';
 import { startServer } from '../src/server/server.ts';
 
 const hasTex = (() => { try { execFileSync('latexmk', ['-v'], { stdio: 'ignore' }); return true; } catch { return false; } })();
@@ -250,6 +251,99 @@ test('compiles run no code from the project and read no other project', { skip: 
       assert.match(peek.issues.map((i) => i.message).join('\n'), /secret\.tex' not found/, path);
     }
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('host-managed LAN guest roles: view-only is enforced and can change live', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'texwerk-guest-roles-'));
+  const probe = join(root, 'probe');
+  await mkdir(join(probe, '.texwerk'), { recursive: true });
+  await writeFile(join(probe, '.texwerk', 'guest-roles.json'), JSON.stringify({
+    'device-bbbb-2222': 'view', bad: 'view', 'device-cccc-3333': 'weird',
+  }));
+  assert.deepEqual(await readGuestRoles(probe), { 'device-bbbb-2222': 'view' });
+  await writeGuestRoles(probe, { 'device-bbbb-2222': 'edit' });
+  assert.deepEqual(await readGuestRoles(probe), { 'device-bbbb-2222': 'edit' });
+  await writeFile(join(probe, '.texwerk', 'guest-roles.json'), '{broken');
+  assert.deepEqual(await readGuestRoles(probe), {});
+
+  const projects = join(root, 'projects');
+  await mkdir(join(projects, 'Paper'), { recursive: true });
+  const mainPath = join(projects, 'Paper', 'main.tex');
+  await writeFile(mainPath, 'hello\n');
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const token = 'guest-roles-token-1234567890';
+  const s = await startServer({
+    rootDir: projects, clientDir: null, bridgeFile: null, port, host: '127.0.0.1', access: null,
+    controlToken: token,
+  });
+  const origin = `http://127.0.0.1:${port}`;
+  const device = 'device-aaaa-1111';
+  const host = (method: string, body?: unknown) => fetch(`${origin}/api/host/roles?project=Paper`, {
+    method,
+    headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const until = async (what: string, check: () => boolean) => {
+    const start = Date.now();
+    while (!check()) {
+      if (Date.now() - start > 5000) throw new Error(`timed out: ${what}`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+  try {
+    assert.equal((await fetch(`${origin}/api/host/roles?project=Paper`)).status, 403);
+    const wsEvents: Record<string, unknown>[] = [];
+    const ws = new WebSocket(`${origin.replace('http', 'ws')}/ws?project=Paper&name=Alice&device=${device}`);
+    ws.binaryType = 'arraybuffer';
+    ws.on('message', (data, isBinary) => {
+      if (!isBinary) wsEvents.push(JSON.parse(String(data)) as Record<string, unknown>);
+    });
+    await until('hello', () => wsEvents.some((e) => e.t === 'hello'));
+    const hello = wsEvents.find((e) => e.t === 'hello') as { readOnly: boolean };
+    assert.equal(hello.readOnly, false);
+    assert.deepEqual(await (await host('GET')).json(), { roles: {} });
+
+    const viewRes = await host('PUT', { device, role: 'view' });
+    assert.equal(viewRes.status, 200);
+    assert.deepEqual(((await viewRes.json()) as { roles: Record<string, string> }).roles, { [device]: 'view' });
+    await until('role event', () => wsEvents.some((e) => e.t === 'role'));
+    assert.deepEqual(wsEvents.find((e) => e.t === 'role'), { t: 'role', readOnly: true });
+
+    const settingsWrite = (who: string, dev: string) => fetch(
+      `${origin}/api/settings?project=Paper&name=${who}&device=${dev}`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ autoCompile: true }) },
+    );
+    assert.equal((await settingsWrite('Alice', device)).status, 403);
+    assert.equal((await fetch(`${origin}/api/file?project=Paper&path=main.tex&name=Alice&device=${device}`, {
+      method: 'PUT', body: 'hacked\n',
+    })).status, 403);
+    assert.equal((await fetch(`${origin}/raw/Paper/main.tex?name=Alice&device=${device}`)).status, 200);
+    const commentRes = await fetch(`${origin}/api/comments?project=Paper&name=Alice&device=${device}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'create', path: 'main.tex', from: 0, to: 5, text: 'look' }),
+    });
+    assert.equal(commentRes.status, 200);
+
+    // Yjs updates from a view-only connection are ignored.
+    const evil = new Y.Doc();
+    evil.getMap('text').set('main.tex', new Y.Text('HACKED'));
+    const enc = encoding.createEncoder();
+    encoding.writeVarUint(enc, MSG_SYNC);
+    syncProtocol.writeUpdate(enc, Y.encodeStateAsUpdate(evil));
+    ws.send(encoding.toUint8Array(enc));
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(await readFile(mainPath, 'utf8'), 'hello\n');
+
+    const editRes = await host('PUT', { device, role: 'edit' });
+    assert.equal(editRes.status, 200);
+    await until('role edit event', () => wsEvents.some((e) => e.t === 'role' && (e as { readOnly?: boolean }).readOnly === false));
+    assert.equal((await settingsWrite('Alice', device)).status, 200);
+    assert.equal((await settingsWrite('Host', 'missing')).status, 200, 'device-less clients stay editable');
+    ws.close();
+  } finally {
+    await s.close();
     await rm(root, { recursive: true, force: true });
   }
 });

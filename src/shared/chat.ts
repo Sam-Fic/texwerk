@@ -24,6 +24,8 @@ export interface ChatMessage {
   /** Lower-cased names mentioned with @: people, "agent", "all", "everyone". */
   mentions: string[];
   ref?: ChatRef;
+  /** Id of the chat message this message replies to, if still present. */
+  replyTo?: string;
 }
 
 /** Words that mention more than one person. */
@@ -50,6 +52,72 @@ export function findMentions(text: string, names: string[]): string[] {
   }
   for (const m of lower.matchAll(/@(agent|all|everyone)(?![\p{L}\p{N}_])/gu)) found.add(m[1]);
   return [...found];
+}
+
+/**
+ * Merge @-mentions found in text (`base`) with explicitly requested mentions
+ * (from `--mention` or body `mentions`). Explicit names may be comma-separated,
+ * may start with `@`, canonicalise to a connected peer's casing, and never add
+ * broadcasts (`all`, `everyone`).
+ */
+export function mergeExplicitMentions(
+  base: string[],
+  explicit: string[] | undefined | null,
+  peers: Array<{ name?: string } | string> = [],
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (name: string) => {
+    const key = name.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(name);
+  };
+  for (const b of Array.isArray(base) ? base : []) {
+    if (typeof b !== 'string') continue;
+    const s = b.trim();
+    if (s && !/[\u0000-\u001f\u007f]/.test(s)) push(s);
+  }
+  if (!Array.isArray(explicit)) return out;
+  const peerNames = peers.map((p) => (typeof p === 'string' ? p : p?.name ?? '')).filter(Boolean);
+  for (const item of explicit) {
+    if (typeof item !== 'string') continue;
+    for (const part of item.split(',')) {
+      const raw = part.trim().replace(/^@+/, '').trim();
+      if (!raw || raw.length > 40 || /[\u0000-\u001f\u007f]/.test(raw)) continue;
+      const low = raw.toLowerCase();
+      if (low === 'all' || low === 'everyone') continue;
+      if (low === 'agent') { push('agent'); continue; }
+      push(peerNames.find((n) => n.toLowerCase() === low) ?? raw);
+    }
+  }
+  return out;
+}
+
+/**
+ * In-memory claim map (message id -> claimed-at ms): drops entries older than
+ * `ttlMs`, then claims `ids` that exist in `existingIds` and are not currently
+ * claimed. Returns only the ids claimed by this call, in input order.
+ */
+export function claimMessageIds(
+  claims: Map<string, number>,
+  existingIds: Set<string>,
+  ids: string[],
+  nowMs: number,
+  ttlMs: number,
+): string[] {
+  for (const [id, at] of claims) {
+    if (nowMs - at >= ttlMs) claims.delete(id);
+  }
+  const claimed: string[] = [];
+  for (const id of Array.isArray(ids) ? ids : []) {
+    if (typeof id !== 'string' || !id || !existingIds.has(id) || claimed.includes(id)) continue;
+    const prev = claims.get(id);
+    if (prev !== undefined && nowMs - prev < ttlMs) continue;
+    claims.set(id, nowMs);
+    claimed.push(id);
+  }
+  return claimed;
 }
 
 /** Whether a message is addressed to `name` (directly or with @all/@everyone). */
@@ -88,6 +156,7 @@ export function cleanMessage(raw: unknown): ChatMessage | null {
   const ref = r.ref as Record<string, unknown> | undefined;
   if (ref && typeof ref.commentId === 'string') m.ref = { commentId: ref.commentId };
   else if (ref && typeof ref.file === 'string' && Number(ref.line) > 0) m.ref = { file: ref.file, line: Number(ref.line) };
+  if (typeof r.replyTo === 'string' && r.replyTo.trim()) m.replyTo = r.replyTo.trim().slice(0, 80);
   return m;
 }
 
@@ -120,7 +189,8 @@ const stamp = (ts: number) => new Date(ts).toISOString().slice(0, 16).replace('T
 /** One message as a line (or a few) of text, for `tw chat` and chat.md. */
 export function formatChatLine(m: ChatMessage): string {
   const ref = m.ref ? ` [→ ${refLabel(m.ref)}]` : '';
-  return `[${m.id}] ${stamp(m.ts)} ${m.author}: ${m.text.replace(/\n/g, '\n    ')}${ref}`;
+  const reply = m.replyTo ? ` [reply to ${m.replyTo}]` : '';
+  return `[${m.id}] ${stamp(m.ts)} ${m.author}: ${m.text.replace(/\n/g, '\n    ')}${ref}${reply}`;
 }
 
 /** `.texwerk/chat.md`: the newest messages, for agents to read. */

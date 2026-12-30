@@ -1,4 +1,5 @@
 /** Small DOM and chrome helpers shared by the picker and the editor. */
+import { fitMiddleAll, unwatchMiddle } from './truncate.ts';
 
 type Attrs = Record<string, string | number | boolean | EventListener | null | undefined>;
 type Child = Node | string | null | undefined | false;
@@ -144,11 +145,16 @@ export function consumeUrlName(): void {
   } catch { /* non-DOM test environment */ }
 }
 
-/** Every request carries the typed name (ignored when tailnet identity is on). */
+/**
+ * Every request carries the typed name and this browser profile's device id
+ * (both ignored when tailnet identity is on; the device id keys host-managed
+ * LAN guest roles).
+ */
 export function withName(url: string): string {
   const u = new URL(url, location.href);
   const name = storedName();
   if (name) u.searchParams.set('name', name);
+  u.searchParams.set('device', deviceId());
   return u.pathname + u.search;
 }
 
@@ -225,9 +231,13 @@ export async function withBusy<T>(setStatus: (text: string | null) => void, text
 
 // ------------------------------------------------------------- dialogs
 
-export function dialog(content: (close: () => void) => Node[], opts: { wide?: boolean; onClose?: () => void } = {}): () => void {
+export function dialog(
+  content: (close: () => void) => Node[],
+  opts: { wide?: boolean; className?: string; ariaLabel?: string; onClose?: () => void } = {},
+): () => void {
   const backdrop = h('div', { class: 'backdrop' });
-  const box = h('div', { class: `dialog${opts.wide ? ' wide' : ''}`, role: 'dialog' });
+  const box = h('div', { class: `dialog${opts.wide ? ' wide' : ''}${opts.className ? ` ${opts.className}` : ''}`, role: 'dialog' });
+  if (opts.ariaLabel) box.setAttribute('aria-label', opts.ariaLabel);
   let closed = false;
   const close = () => {
     if (closed) return;
@@ -290,12 +300,12 @@ export function confirmDialog(title: string, message: string, okText: string, da
   });
 }
 
-type ActiveMenu = { anchor: HTMLElement; node: HTMLElement; close: () => void };
+type ActiveMenu = { anchor: HTMLElement; node: HTMLElement; close: (restoreFocus?: boolean) => void };
 let activeMenu: ActiveMenu | null = null;
 
 /** Close the currently open dropdown, if any, and restore its trigger state. */
-export function closeMenu(): void {
-  activeMenu?.close();
+export function closeMenu(restoreFocus = false): void {
+  activeMenu?.close(restoreFocus);
 }
 
 /** Open a dropdown menu anchored under `anchor`. Closes on outside click or Escape. */
@@ -303,35 +313,57 @@ export function menu(anchor: HTMLElement, items: Node[]): () => void {
   closeMenu();
   const node = h('div', { class: 'menu' }, ...items);
   document.body.append(node);
+  // A long file name in the menu is cut in the middle, so its end stays readable.
+  fitMiddleAll(node, '.menu-person-file, .menu-head.figure-name');
   const rect = anchor.getBoundingClientRect();
   const width = node.offsetWidth;
   const height = node.offsetHeight;
   const vw = window.visualViewport?.width ?? window.innerWidth;
   const vh = window.visualViewport?.height ?? window.innerHeight;
+  const vvLeft = window.visualViewport?.offsetLeft ?? 0;
+  const vvTop = window.visualViewport?.offsetTop ?? 0;
   let top = rect.bottom + 2;
   // Flip above the anchor when there is no room below, so menus never open off-screen.
-  if (top + height > vh - 8 && rect.top - height - 2 >= 8) top = rect.top - height - 2;
-  else top = Math.max(8, Math.min(top, vh - height - 8));
+  if (top + height > vvTop + vh - 8 && rect.top - height - 2 >= vvTop + 8) top = rect.top - height - 2;
+  else top = Math.max(vvTop + 8, Math.min(top, vvTop + vh - height - 8));
   node.style.top = `${Math.round(top)}px`;
-  node.style.left = `${Math.round(Math.max(8, Math.min(rect.left, vw - width - 8)))}px`;
+  node.style.left = `${Math.round(Math.max(vvLeft + 8, Math.min(rect.left, vvLeft + vw - width - 8)))}px`;
+  node.setAttribute('role', 'menu');
+  for (const b of node.querySelectorAll<HTMLElement>(':scope > button, :scope > label.item')) b.setAttribute('role', b.tagName === 'LABEL' ? 'menuitemcheckbox' : 'menuitem');
   const isTrigger = anchor.tagName === 'BUTTON';
-  const close = () => {
+  const prevFocus = document.activeElement as HTMLElement | null;
+  const close = (restoreFocus = false) => {
     if (activeMenu?.node !== node) return;
     activeMenu = null;
+    unwatchMiddle(node);
     node.remove();
     document.removeEventListener('mousedown', outside, true);
     document.removeEventListener('keydown', onKey, true);
     if (isTrigger) anchor.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) (isTrigger ? anchor : prevFocus)?.focus?.();
   };
   // Include the anchor's children (icons, labels): a click on the arrow still
   // belongs to the trigger, whose click handler toggles the menu.
   const outside = (e: MouseEvent) => { if (!node.contains(e.target as Node) && !anchor.contains(e.target as Node)) close(); };
-  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && node.isConnected) { e.stopPropagation(); close(); } };
+  const onKey = (e: KeyboardEvent) => {
+    if (!node.isConnected) return;
+    if (e.key === 'Escape') { e.stopPropagation(); close(true); return; }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    const items = [...node.querySelectorAll<HTMLButtonElement>(':scope > button:not(:disabled)')];
+    if (!items.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+      : e.key === 'ArrowDown' ? (idx + 1) % items.length
+        : (idx - 1 + items.length) % items.length;
+    items[next].focus();
+  };
   activeMenu = { anchor, node, close };
   if (isTrigger) anchor.setAttribute('aria-expanded', 'true');
   document.addEventListener('mousedown', outside, true);
   document.addEventListener('keydown', onKey, true);
-  node.addEventListener('click', (e) => { if ((e.target as HTMLElement).closest('button')) close(); });
+  node.addEventListener('click', (e) => { if ((e.target as HTMLElement).closest('button')) close(true); });
   return close;
 }
 

@@ -1,6 +1,7 @@
 import type { IncomingMessage } from 'node:http';
 import { colorFor } from '../shared/files.ts';
 import type { Identity } from '../shared/protocol.ts';
+import { isValidGuestDeviceId } from './access.ts';
 import type { TailnetUser } from './tailscaleIdentity.ts';
 
 /**
@@ -35,15 +36,16 @@ function header(request: IncomingMessage, name: string): string {
   return ((Array.isArray(raw) ? raw[0] : raw) ?? '').trim();
 }
 
-function make(login: string, name: string): Identity {
-  return { login, name, color: colorFor(login) };
+function make(login: string, name: string, device?: string): Identity {
+  return { login, name, color: colorFor(login), ...(device ? { device } : {}) };
 }
 
-export function resolveIdentity(request: IncomingMessage, access: AccessConfig | null, claimedName: string | null, tailnet?: TailnetUser | null): Identity | null {
+export function resolveIdentity(request: IncomingMessage, access: AccessConfig | null, claimedName: string | null, tailnet?: TailnetUser | null, claimedDevice: string | null = null): Identity | null {
   if (access && tailnet !== undefined) return tailnet ? make(tailnet.login, tailnet.name) : null;
   if (!access) {
     const name = (claimedName ?? '').trim().slice(0, 60) || 'Anonymous';
-    return make(`guest:${name.toLowerCase()}`, name);
+    const device = isValidGuestDeviceId(claimedDevice) ? claimedDevice : undefined;
+    return make(`guest:${name.toLowerCase()}`, name, device);
   }
   if (!isLoopback(request)) return null;
   const login = header(request, 'tailscale-user-login').toLowerCase();

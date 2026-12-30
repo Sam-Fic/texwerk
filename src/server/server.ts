@@ -6,7 +6,7 @@ import { timingSafeEqual } from 'node:crypto';
 import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { hostname, networkInterfaces } from 'node:os';
-import { extname, join, resolve } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import { WebSocketServer } from 'ws';
 import { cleanPath, cleanProjectId, cleanProjectName } from '../shared/files.ts';
 import { BRIDGE_HEADER, type Identity, type ProjectSettings } from '../shared/protocol.ts';
@@ -16,8 +16,9 @@ import { TW_SCRIPT } from '../bridge/twScript.ts';
 import * as gitOps from './git.ts';
 import { resolveIdentity, type AccessConfig } from './identity.ts';
 import {
-  canManage, FOLDER_MARKER, folderVisibleTo, normalizeLogin, normalizeShares, readAccess, readFolderOwner, roleFor,
-  UserDirectory, writeAccess, writeFolderMarker, type ProjectAccess, type ProjectRole,
+  canManage, FOLDER_MARKER, folderVisibleTo, isValidGuestDeviceId, normalizeLogin, normalizeShares, readAccess,
+  readFolderOwner, readGuestRoles, roleFor, UserDirectory, writeAccess, writeFolderMarker, writeGuestRoles,
+  type ProjectAccess, type ProjectRole,
 } from './access.ts';
 import { itemPath, listTrash, moveToTrash, restoreFromTrash, ROOT_TRASH, validTrashId, type TrashMeta } from './trash.ts';
 import { Project, type Conn } from './project.ts';
@@ -25,6 +26,7 @@ import { readZip, writeZip } from './zip.ts';
 import { allPromptPresets, allThreads, commentsMarkdown, DEFAULT_PROMPT_TEMPLATE, renderCommentPrompt, selectCommentThreads, sortThreads } from '../shared/comments.ts';
 import { aiAgentEnabled, aiPresets, allAiAnnotations } from '../shared/aiAnnotations.ts';
 import { messagesSince, parseRef, type ChatRef } from '../shared/chat.ts';
+import { buildAgentContextMarkdown, selectTriggerMessage, type AgentContextInput } from '../shared/agentContext.ts';
 import { annotatePdf, pdfPosition } from './pdfComments.ts';
 import { pdfDelta, pdfSnapshot } from './pdfStore.ts';
 import { cleanViewTiming, clientAddress, logTiming } from './timings.ts';
@@ -310,9 +312,13 @@ export async function startServer(options: ServerOptions) {
     await (await pending).close();
   }
 
-  /** The role this identity has on a project; everyone owns everything without --access. */
+  /** The role this identity has on a project; without --access guests default to owner/edit, optionally view-only by host-managed device role. */
   async function roleOf(identity: Identity, id: string): Promise<ProjectRole | null> {
-    if (!access) return 'owner';
+    if (!access) {
+      if (!identity.device) return 'owner';
+      const roles = await readGuestRoles(dirOf(id));
+      return roles[identity.device] === 'view' ? 'view' : 'owner';
+    }
     return roleFor(identity.login, await readAccess(dirOf(id), access), access);
   }
 
@@ -494,7 +500,11 @@ export async function startServer(options: ServerOptions) {
   const tailnetUserOf = (request: IncomingMessage) => tailnetUsers.get(request.socket);
 
   function identityOf(request: IncomingMessage, url: URL, tailnet: TailnetUser | null | undefined): Identity {
-    const identity = resolveIdentity(request, options.access, url.searchParams.get('name') ?? request.headers['x-texwerk-name'] as string ?? null, tailnet);
+    const identity = resolveIdentity(
+      request, options.access,
+      url.searchParams.get('name') ?? request.headers['x-texwerk-name'] as string ?? null,
+      tailnet, url.searchParams.get('device') ?? request.headers['x-texwerk-device'] as string ?? null,
+    );
     if (!identity) throw new HttpError(403, tailnet === null ? 'unidentified connection — tailscaled does not know this device, or it is a tagged device' : 'unidentified connection — this server is reachable only over the tailnet');
     return identity;
   }
@@ -546,7 +556,106 @@ export async function startServer(options: ServerOptions) {
           throw new HttpError(400, (err as Error).message);
         }
       }
+      if (path === '/api/host/roles') {
+        if (access) throw new HttpError(409, 'host-managed guest roles are unavailable with --access');
+        const hp = await getProject(hostProjectParam);
+        if (method === 'GET') {
+          return json(response, 200, { roles: await readGuestRoles(hp.dir) });
+        }
+        if (method === 'PUT') {
+          const body = await readJson<{ device?: unknown; role?: unknown }>(request);
+          const device = body.device;
+          if (!isValidGuestDeviceId(device)) throw new HttpError(400, 'invalid device id');
+          const role = body.role;
+          if (role !== 'edit' && role !== 'view') throw new HttpError(400, 'role must be "edit" or "view"');
+          const roles = await readGuestRoles(hp.dir);
+          roles[device] = role;
+          await writeGuestRoles(hp.dir, roles);
+          const readOnly = role === 'view';
+          for (const c of hp.conns) {
+            if (c.identity.device !== device || c.readOnly === readOnly) continue;
+            c.readOnly = readOnly;
+            if (c.ws.readyState === 1) c.ws.send(JSON.stringify({ t: 'role', readOnly }));
+          }
+          return json(response, 200, { roles });
+        }
+        throw new HttpError(405, 'method not allowed');
+      }
       throw new HttpError(404, 'not found');
+    }
+
+    // Multi-host chat claim and agent context bundles (bridge header or control token,
+    // before role checks so bridge hosts without a tailnet identity can call them).
+    if ((path === '/api/chat/claim' && method === 'POST') || (path === '/api/agent/context' && method === 'GET')) {
+      const hasBridgeHeader = request.headers[BRIDGE_HEADER] === '1';
+      const givenControl = url.searchParams.get('control') ?? '';
+      const expectedControl = options.controlToken ?? '';
+      const hasControl = Boolean(expectedControl && givenControl) && (() => {
+        const a = Buffer.from(givenControl);
+        const b = Buffer.from(expectedControl);
+        return a.length === b.length && timingSafeEqual(a, b);
+      })();
+      if (path === '/api/chat/claim') {
+        if (!hasBridgeHeader && !hasControl) return json(response, 403, { ok: false, error: 'forbidden' });
+        const body = await readJson<{ ids?: unknown; project?: unknown }>(request).catch(() => ({}) as { ids?: unknown; project?: unknown });
+        const pid = url.searchParams.get('project') || (typeof body.project === 'string' ? body.project : null);
+        let project: Project | null = null;
+        try { project = await getProject(pid); } catch { project = null; }
+        if (!project) return json(response, 404, { ok: false, error: 'unknown project' });
+        const ids = Array.isArray(body.ids) ? body.ids.filter((x): x is string => typeof x === 'string') : [];
+        return json(response, 200, { ok: true, claimedIds: project.claimChatMessages(ids) });
+      }
+      if (!hasBridgeHeader) return json(response, 403, { ok: false, error: 'forbidden' });
+      const messageId = url.searchParams.get('message') || undefined;
+      let project: Project | null = null;
+      try { project = await getProject(url.searchParams.get('project')); } catch { project = null; }
+      if (!project) return json(response, 404, { ok: false, error: 'unknown project' });
+
+      if (url.searchParams.get('fresh') === '1' && options.agentBridgeUrl && options.agentBridgeToken) {
+        try {
+          const hostUrl = `${options.agentBridgeUrl.replace(/\/+$/, '')}/context?project=${encodeURIComponent(project.name)}&message=${encodeURIComponent(messageId ?? '')}`;
+          const hostRes = await fetch(hostUrl, {
+            headers: { authorization: `Bearer ${options.agentBridgeToken}` },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (hostRes.status === 200) {
+            const data = await hostRes.json().catch(() => null) as { markdown?: unknown } | null;
+            if (data && typeof data.markdown === 'string' && data.markdown.length > 0) {
+              return json(response, 200, { ok: true, markdown: data.markdown, source: 'host' });
+            }
+          }
+        } catch { /* host unavailable or timed out — fall back to server-built context */ }
+      }
+
+      const chat = project.chat.toArray();
+      const trigger = selectTriggerMessage(chat, messageId);
+      let fileSnippet: AgentContextInput['fileSnippet'] = null;
+      if (trigger?.ref && 'file' in trigger.ref) {
+        const rel = cleanPath(trigger.ref.file);
+        const lineNo = Number(trigger.ref.line);
+        if (rel && Number.isFinite(lineNo) && lineNo > 0) {
+          try {
+            const rootReal = await realpath(project.dir);
+            const fileReal = await realpath(resolve(rootReal, rel));
+            if (fileReal.startsWith(`${rootReal}${sep}`)) {
+              const allLines = (await readFile(fileReal, 'utf8')).split('\n').map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l));
+              if (lineNo <= allLines.length) {
+                const start = Math.max(1, lineNo - 8);
+                const end = Math.min(allLines.length, lineNo + 8);
+                const snippetLines: Array<{ n: number; text: string; current: boolean }> = [];
+                for (let n = start; n <= end; n++) snippetLines.push({ n, text: allLines[n - 1], current: n === lineNo });
+                fileSnippet = { path: rel, line: lineNo, lines: snippetLines };
+              }
+            }
+          } catch { /* unreadable or outside project root — omit snippet */ }
+        }
+      }
+      const peerNames = [...new Set([...project.conns].map((c) => c.identity.name))];
+      const markdown = buildAgentContextMarkdown({
+        projectId: project.name, chat, threads: allThreads(project.doc), peerNames, triggerId: messageId, fileSnippet,
+      });
+      if (markdown === null) return json(response, 404, { ok: false, error: messageId ? 'message not found' : 'no messages' });
+      return json(response, 200, { ok: true, markdown, source: 'server' });
     }
 
     const identity = identityOf(request, url, await tailnetUserOf(request));
@@ -1300,7 +1409,15 @@ export async function startServer(options: ServerOptions) {
     }
 
     if (path === '/api/chat' && method === 'POST') {
-      const body = await readJson<{ text?: string; mentions?: string[]; ref?: unknown }>(request);
+      const body = await readJson<{ text?: string; mentions?: string[]; replyTo?: string; ref?: unknown; op?: string; id?: string }>(request);
+      if (body.op === 'delete') {
+        try {
+          project.deleteChatMessage(String(body.id ?? ''), identity.login);
+        } catch (err) {
+          throw new HttpError(400, (err as Error).message);
+        }
+        return json(response, 200, { ok: true });
+      }
       const text = String(body.text ?? '').trim().slice(0, 20_000);
       if (!text) throw new HttpError(400, 'empty message');
       // Anyone here, and anyone the sender picked from the list, can be mentioned.
@@ -1314,7 +1431,9 @@ export async function startServer(options: ServerOptions) {
         if (typeof r.commentId === 'string') ref = { commentId: r.commentId };
         else if (typeof r.file === 'string' && Number(r.line) > 0) ref = { file: bodyPath(r.file), line: Number(r.line) };
       }
-      const message = project.say(text, { author: who, login: identity.login, agent: bridge }, names, ref);
+      const explicitMentions = Array.isArray(body.mentions) ? body.mentions.map(String) : undefined;
+      const replyTo = typeof body.replyTo === 'string' ? body.replyTo : undefined;
+      const message = project.say(text, { author: who, login: identity.login, agent: bridge }, names, ref, replyTo, explicitMentions);
       return json(response, 200, { message });
     }
 

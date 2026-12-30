@@ -27,6 +27,8 @@ export interface Identity {
   login: string;
   name: string;
   color: string;
+  /** Browser profile id of a LAN guest (only without --access); key for host-managed guest roles. */
+  device?: string;
 }
 
 export interface CompileSummary {
@@ -98,6 +100,8 @@ export type ServerEvent =
   | { t: 'git' }
   | { t: 'settings'; settings: ProjectSettings }
   | { t: 'renamed'; from: string; to: string }
+  /** Host changed this connection's guest role while it stays connected. */
+  | { t: 'role'; readOnly: boolean }
   /**
    * The project itself was renamed while open: it now lives at `to`. Point
    * the connection there; the server closes this socket once the folder has

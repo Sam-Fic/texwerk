@@ -87,8 +87,8 @@ try {
     TEXWERK_AGENT_TOKEN: token,
   });
   const hostedBase = `http://127.0.0.1:${hostedPort}`;
-  await fetch(hostedBase + '/api/projects', { method: 'POST', body: JSON.stringify({ name: '开题报告', blank: true }) });
-  const q = `project=${encodeURIComponent('开题报告')}&name=${encodeURIComponent('Sam Li')}`;
+  await fetch(hostedBase + '/api/projects', { method: 'POST', body: JSON.stringify({ name: '论文初稿', blank: true }) });
+  const q = `project=${encodeURIComponent('论文初稿')}&name=${encodeURIComponent('Ann Example')}`;
 
   const stRes = await fetch(`${hostedBase}/api/agent/status?${q}`);
   const stText = await stRes.text();
@@ -108,11 +108,11 @@ try {
   const l2 = JSON.parse(lText);
   assert.equal(l2.ok, true);
   assert.equal(l2.folder, '/host/original-project');
-  assert.equal(l2.echoBy, 'Sam Li', 'host receives browser identity as requestedBy');
+  assert.equal(l2.echoBy, 'Ann Example', 'host receives browser identity as requestedBy');
 
   const last = mockRequests[mockRequests.length - 1];
   assert.ok(last.url === '/launch', 'mock host received /launch');
-  assert.equal((last.body as Record<string, unknown>).project, '开题报告');
+  assert.equal((last.body as Record<string, unknown>).project, '论文初稿');
 
   // 3. Real browser: click Agent…, see one-click card, click Launch Agent, see result.
   const executablePath = process.env.CHROMIUM
@@ -121,7 +121,7 @@ try {
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
     await page.addInitScript(() => localStorage.setItem('texwerk-name', 'E2E Browser'));
-    await page.goto(`${hostedBase}/?project=${encodeURIComponent('开题报告')}`);
+    await page.goto(`${hostedBase}/?project=${encodeURIComponent('论文初稿')}`);
     await page.waitForSelector('button:has-text("Agent…")', { timeout: 15_000 });
     await page.click('button:has-text("Agent…")');
     await page.waitForSelector('.agent-oneclick', { state: 'visible', timeout: 10_000 });

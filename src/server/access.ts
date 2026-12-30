@@ -47,6 +47,46 @@ export interface ProjectAccess {
 
 export const FOLDER_MARKER = '.texwerk-folder.json';
 
+/**
+ * Host-managed guest roles (NeoSetzer LAN sharing): without --access there is
+ * no trusted login, so roles are keyed by the browser profile's device id.
+ * Stored beside access.json and equally outside the project's own files.
+ */
+export type GuestRoles = Record<string, AccessRole>;
+
+export function isValidGuestDeviceId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(value);
+}
+
+function guestRolesFile(projectDir: string): string {
+  return join(projectDir, '.texwerk', 'guest-roles.json');
+}
+
+export async function readGuestRoles(projectDir: string): Promise<GuestRoles> {
+  let raw: string;
+  try { raw = await readFile(guestRolesFile(projectDir), 'utf8'); } catch { return {}; }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const roles: GuestRoles = {};
+    for (const [device, role] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!isValidGuestDeviceId(device)) continue;
+      if (role === 'edit' || role === 'view') roles[device] = role;
+    }
+    return roles;
+  } catch {
+    return {};
+  }
+}
+
+export async function writeGuestRoles(projectDir: string, roles: GuestRoles): Promise<void> {
+  await mkdir(join(projectDir, '.texwerk'), { recursive: true });
+  const target = guestRolesFile(projectDir);
+  const partial = `${target}.${process.pid}.tmp`;
+  await writeFile(partial, `${JSON.stringify(roles, null, 2)}\n`, 'utf8');
+  await rename(partial, target);
+}
+
 export function normalizeLogin(value: string): string {
   return value.trim().toLowerCase();
 }
